@@ -47,8 +47,8 @@ contract SaturationTest is Test, Deployers {
         deployMintAndApprove2Currencies();
 
         uint160 flags = uint160(
-            Hooks.BEFORE_INITIALIZE_FLAG | Hooks.AFTER_INITIALIZE_FLAG | Hooks.BEFORE_SWAP_FLAG | Hooks.AFTER_SWAP_FLAG
-                | Hooks.AFTER_SWAP_RETURNS_DELTA_FLAG
+            Hooks.BEFORE_INITIALIZE_FLAG | Hooks.AFTER_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG
+                | Hooks.BEFORE_SWAP_FLAG | Hooks.AFTER_SWAP_FLAG | Hooks.AFTER_SWAP_RETURNS_DELTA_FLAG
         );
         address hookAddr = address(flags ^ (0xA7A7 << 144));
         deployCodeTo(
@@ -112,12 +112,12 @@ contract SaturationTest is Test, Deployers {
     }
 
     function test_AccumulatorReportsItsOwnSaturation() public pure {
-        (int64 hi, bool satHi) = FlowVariance.accumulateChecked(type(int64).max, 1);
-        assertEq(hi, type(int64).max, "must clamp rather than wrap");
+        (int64 hi, bool satHi) = FlowVariance.accumulateChecked(FlowVariance.ACCUM_BOUND, 1);
+        assertEq(hi, FlowVariance.ACCUM_BOUND, "must clamp rather than wrap");
         assertTrue(satHi, "clamping must be reported");
 
-        (int64 lo, bool satLo) = FlowVariance.accumulateChecked(type(int64).min, -1);
-        assertEq(lo, type(int64).min, "must clamp rather than wrap");
+        (int64 lo, bool satLo) = FlowVariance.accumulateChecked(-FlowVariance.ACCUM_BOUND, -1);
+        assertEq(lo, -FlowVariance.ACCUM_BOUND, "must clamp rather than wrap");
         assertTrue(satLo, "clamping must be reported");
 
         (, bool ok) = FlowVariance.accumulateChecked(0, 1e9);
@@ -329,7 +329,18 @@ contract SaturationTest is Test, Deployers {
         bool saturated,
         bool flowUnmeasurable
     ) public pure {
-        PoolState memory original = PoolState(lastTick, lastBlock, varOne, flowVar, delta, saturated, flowUnmeasurable);
+        PoolState memory original = PoolState(
+            lastTick,
+            lastBlock,
+            varOne,
+            flowVar,
+            delta,
+            saturated,
+            flowUnmeasurable,
+            saturated,
+            flowUnmeasurable,
+            saturated
+        );
         PoolState memory back = PoolStateLib.unpackState(PoolStateLib.packState(original));
 
         assertEq(back.lastTick, lastTick, "tick");
@@ -339,6 +350,8 @@ contract SaturationTest is Test, Deployers {
         assertEq(back.deltaX64, delta, "delta");
         assertEq(back.saturated, saturated, "saturated");
         assertEq(back.flowUnmeasurable, flowUnmeasurable, "flowUnmeasurable");
+        assertEq(back.took0, saturated, "took0");
+        assertEq(back.took1, flowUnmeasurable, "took1");
     }
 
     /// The bound in wei, stated as a test so it cannot drift silently. A pool whose net

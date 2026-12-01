@@ -259,12 +259,14 @@ contract VarianceTest is Test {
     function testFuzz_Accumulate_SaturatesWithoutReverting(int64 start, int256 add) public pure {
         int256 addition = bound(add, type(int128).min, type(int128).max);
         (int64 result,) = FlowVariance.accumulateChecked(start, addition);
-        assertTrue(result >= type(int64).min && result <= type(int64).max, "accumulator must stay in range");
+        assertTrue(
+            result >= -FlowVariance.ACCUM_BOUND && result <= FlowVariance.ACCUM_BOUND, "accumulator must stay in range"
+        );
     }
 
     function test_Accumulate_SaturatesAtMax() public pure {
-        (int64 result,) = FlowVariance.accumulateChecked(type(int64).max, 1000);
-        assertEq(result, type(int64).max, "must saturate rather than wrap");
+        (int64 result,) = FlowVariance.accumulateChecked(FlowVariance.ACCUM_BOUND, 1000);
+        assertEq(result, FlowVariance.ACCUM_BOUND, "must saturate rather than wrap");
     }
 
     function testFuzz_ToFlowUnits_Truncates(int128 notional, uint64 rawUnit) public pure {
@@ -325,7 +327,9 @@ contract VarianceTest is Test {
         uint64 flowVarUnitsSq,
         int64 deltaX64
     ) public pure {
-        PoolState memory original = PoolState(lastTick, lastBlock, varOneX32, flowVarUnitsSq, deltaX64, false, false);
+        PoolState memory original = PoolState(
+            lastTick, lastBlock, varOneX32, flowVarUnitsSq, deltaX64, false, false, false, false, false
+        );
         PoolState memory decoded = PoolStateLib.unpackState(PoolStateLib.packState(original));
 
         assertEq(decoded.lastTick, lastTick, "lastTick must survive");
@@ -348,8 +352,13 @@ contract VarianceTest is Test {
         unchecked {
             checkpointBlock = lastBlock - age;
         }
-        PoolStateAux memory original =
-            PoolStateAux(checkpointTick, checkpointBlock, varKX32, kappaX64, flowAccum, openTickAvgEighths);
+        // The accumulator is stored in 40 bits and saturates at the bound before it is stored.
+        flowAccum = int64(bound(flowAccum, -FlowVariance.ACCUM_BOUND, FlowVariance.ACCUM_BOUND));
+        uint16 envHiQ = uint16(uint256(keccak256(abi.encode(varKX32))) % 4096);
+        uint16 envLoQ = uint16(uint256(keccak256(abi.encode(kappaX64))) % 4096);
+        PoolStateAux memory original = PoolStateAux(
+            checkpointTick, checkpointBlock, varKX32, kappaX64, flowAccum, envHiQ, envLoQ, openTickAvgEighths
+        );
         PoolStateAux memory decoded = PoolStateLib.unpackAux(PoolStateLib.packAux(original, lastBlock), lastBlock);
 
         assertEq(decoded.checkpointTick, checkpointTick, "checkpointTick must survive");
@@ -357,6 +366,8 @@ contract VarianceTest is Test {
         assertEq(decoded.varKX32, varKX32, "varK must survive");
         assertEq(decoded.kappaX64, kappaX64, "kappa must survive");
         assertEq(decoded.flowAccum, flowAccum, "flowAccum must survive, including the sign");
+        assertEq(decoded.envHiQ, envHiQ, "the envelope must survive");
+        assertEq(decoded.envLoQ, envLoQ, "the envelope must survive");
         assertEq(decoded.openTickAvgEighths, openTickAvgEighths, "the average must survive, including the sign");
     }
 
@@ -384,7 +395,9 @@ contract VarianceTest is Test {
         uint64 flowVarUnitsSq,
         int64 deltaX64
     ) public pure {
-        PoolState memory s = PoolState(lastTick, lastBlock, varOneX32, flowVarUnitsSq, deltaX64, false, false);
+        PoolState memory s = PoolState(
+            lastTick, lastBlock, varOneX32, flowVarUnitsSq, deltaX64, false, false, false, false, false
+        );
         bytes32 packed = PoolStateLib.packState(s);
         assertEq(uint256(packed) >> 248, 0, "top 8 bits must remain reserved and zero");
     }
@@ -393,11 +406,11 @@ contract VarianceTest is Test {
         int64 deltaMax = int64(int256(Q64x64.ONE_X64) / 100);
         assertGt(deltaMax, int64(int256(type(int32).max)), "a realistic belief exceeds int32");
 
-        PoolState memory s = PoolState(0, 0, 0, 0, deltaMax, false, false);
+        PoolState memory s = PoolState(0, 0, 0, 0, deltaMax, false, false, false, false, false);
         PoolState memory decoded = PoolStateLib.unpackState(PoolStateLib.packState(s));
         assertEq(decoded.deltaX64, deltaMax, "delta_max must survive a round trip intact");
 
-        PoolState memory negative = PoolState(0, 0, 0, 0, -deltaMax, false, false);
+        PoolState memory negative = PoolState(0, 0, 0, 0, -deltaMax, false, false, false, false, false);
         PoolState memory decodedNeg = PoolStateLib.unpackState(PoolStateLib.packState(negative));
         assertEq(decodedNeg.deltaX64, -deltaMax, "a negative belief must survive intact");
     }

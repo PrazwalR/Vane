@@ -33,8 +33,8 @@ contract SignConventionTest is Test, Deployers {
         deployMintAndApprove2Currencies();
 
         uint160 flags = uint160(
-            Hooks.BEFORE_INITIALIZE_FLAG | Hooks.AFTER_INITIALIZE_FLAG | Hooks.BEFORE_SWAP_FLAG | Hooks.AFTER_SWAP_FLAG
-                | Hooks.AFTER_SWAP_RETURNS_DELTA_FLAG
+            Hooks.BEFORE_INITIALIZE_FLAG | Hooks.AFTER_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG
+                | Hooks.BEFORE_SWAP_FLAG | Hooks.AFTER_SWAP_FLAG | Hooks.AFTER_SWAP_RETURNS_DELTA_FLAG
         );
         address hookAddr = address(flags ^ (0x4444 << 144));
         deployCodeTo(
@@ -127,11 +127,15 @@ contract SignConventionTest is Test, Deployers {
     }
 
     function test_Sign_OffsetIsSignedNotAFee() public {
-        (int256 plainBuyGot,) = _swap(plainKey, false, -1 ether);
-        (, int256 plainSellGot) = _swap(plainKey, true, -1 ether);
-
+        // Each leg is measured from the same state. Run back to back in one block, the sell
+        // would be a currency1 payout after a currency0 collection, which the hook withholds
+        // (see `test_APayoutInTheOtherCurrencyIsWithheldForTheRestOfTheBlock`).
         hook.setBelief(vaneKey, DELTA_100BPS);
+        uint256 start = vm.snapshotState();
+        (int256 plainBuyGot,) = _swap(plainKey, false, -1 ether);
         (int256 vaneBuyGot,) = _swap(vaneKey, false, -1 ether);
+        vm.revertToState(start);
+        (, int256 plainSellGot) = _swap(plainKey, true, -1 ether);
         (, int256 vaneSellGot) = _swap(vaneKey, true, -1 ether);
 
         int256 buyerPenalty = plainBuyGot - vaneBuyGot;
@@ -142,6 +146,53 @@ contract SignConventionTest is Test, Deployers {
 
         assertGt(buyerPenalty, 0, "buyer must be penalised");
         assertGt(sellerBenefit, 0, "seller must be compensated");
+    }
+
+    /// A collection in one currency followed by a payout in the other is the loop a stale
+    /// reference leaks through, so within a block the hook does not pay, in one currency after
+    /// collecting in the other, for ground the block's flow has already walked. A payout that
+    /// unwinds belief carried in from earlier blocks walks new ground and is still paid: one dust
+    /// collection does not cancel the next seller's bonus.
+    function test_APayoutInTheOtherCurrencyIsWithheldOnlyOverGroundAlreadyWalked() public {
+        hook.setBelief(vaneKey, DELTA_100BPS);
+        uint256 start = vm.snapshotState();
+        (, int256 plainSellGot) = _swap(plainKey, true, -1 ether);
+        (, int256 paidSellGot) = _swap(vaneKey, true, -1 ether);
+        vm.revertToState(start);
+
+        // An exact-input buy settles the hook's offset in currency0, its output.
+        _swap(vaneKey, false, -0.01 ether);
+        assertTrue(hook.poolState(vaneKey.toId()).took0, "the hook collected currency0");
+        (, int256 afterDustSellGot) = _swap(vaneKey, true, -1 ether);
+        assertGt(paidSellGot, plainSellGot, "precondition: the sell is paid on its own");
+        assertGt(afterDustSellGot, plainSellGot, "the seller is still paid for unwinding the carried belief");
+        assertLe(afterDustSellGot, paidSellGot, "but not for the ground the dust buy walked");
+
+        // Walking that same ground back and forth again is a loop, and is not paid.
+        uint256 loop = vm.snapshotState();
+        _swap(vaneKey, false, -1 ether);
+        (, int256 reWalkGot) = _swap(vaneKey, true, -1 ether);
+        vm.revertToState(loop);
+        (, int256 reWalkPlainGot) = _swap(plainKey, true, -1 ether);
+        reWalkPlainGot;
+        assertLe(reWalkGot, afterDustSellGot, "re-walked ground earns no bonus");
+
+        // The next block starts clean.
+        vm.roll(block.number + 1);
+        _swap(vaneKey, true, -0.01 ether);
+        assertFalse(hook.poolState(vaneKey.toId()).took0, "the flags reset at the block boundary");
+    }
+
+    /// An exact-output sell settles in currency0 too, so a loop entirely in currency0 is still
+    /// paid: a collection converts at a price no higher than a payout's, whatever the reference.
+    function test_APayoutInTheSameCurrencyIsStillPaid() public {
+        hook.setBelief(vaneKey, DELTA_100BPS);
+        uint256 start = vm.snapshotState();
+        (int256 plainIn,) = _swap(plainKey, true, 0.5 ether);
+        vm.revertToState(start);
+        _swap(vaneKey, false, -0.01 ether); // collects currency0
+        (int256 vaneIn,) = _swap(vaneKey, true, 0.5 ether); // exact-output sell, pays in currency0
+        assertGt(vaneIn, plainIn, "the seller pays in less currency0 than on the plain pool");
     }
 
     function test_Sign_NegativeBeliefInvertsDirection() public {

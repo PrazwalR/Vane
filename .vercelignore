@@ -1,0 +1,14 @@
+# A CLI deploy from the repository root uploads everything not listed here. The site builds
+# from frontend/ and reads only deployments.json and sim/results/ at the root.
+lib/
+out/
+cache/
+broadcast/
+audits/
+design-archive/
+sim/target/
+sim/state/
+**/node_modules/
+frontend/.next/
+.env
+.env.*

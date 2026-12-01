@@ -45,9 +45,13 @@ library VaneConfigLib {
     uint256 internal constant ONE_X32 = 1 << 32;
     uint256 internal constant ONE_X64 = 1 << 64;
 
-    uint64 internal constant MIN_FLOW_UNIT = 1e9;
+    /// The whole uint64 range. The bounds were [1e9, 1e18] wei of currency1, absolute, so a quote
+    /// token with four or fewer decimals, or a very low unit value, had no unit that measured
+    /// its flow. Every product the unit enters stays in range across it: a walk is at most
+    /// 2^33 units, so walkedWei < 2^97, and depth is liquidity times a price over the unit.
+    uint64 internal constant MIN_FLOW_UNIT = 1;
 
-    uint64 internal constant MAX_FLOW_UNIT = 1e18;
+    uint64 internal constant MAX_FLOW_UNIT = type(uint64).max;
 
     int24 internal constant MAX_ALLOWED_TICK_DELTA = 8000;
 
@@ -55,6 +59,7 @@ library VaneConfigLib {
     error Vane__VarLambdaOutOfRange();
     error Vane__FlowLambdaOutOfRange();
     error Vane__HorizonTooShort();
+    error Vane__HorizonTooLong();
     error Vane__ControllerGainZero();
     error Vane__ControllerGainTooLarge();
     error Vane__ControllerLeakZero();
@@ -80,6 +85,9 @@ library VaneConfigLib {
         }
 
         if (c.horizonK < 2) revert Vane__HorizonTooShort();
+        // The checkpoint age is stored in 16 bits and a deferred checkpoint runs at twice the
+        // horizon, so the horizon must leave that reachable.
+        if (c.horizonK > 32_767) revert Vane__HorizonTooLong();
 
         if (c.controllerGainX32 == 0) revert Vane__ControllerGainZero();
 
@@ -93,7 +101,10 @@ library VaneConfigLib {
 
         if (c.kappaMaxX64 == 0) revert Vane__KappaMaxZero();
         if (c.deltaMaxX64 == 0) revert Vane__DeltaMaxZero();
-        if (c.deltaMaxX64 > uint64(type(int64).max)) revert Vane__DeltaMaxTooLarge();
+        // 5%. The payout is priced from a second-order expansion of e^d, and the take side's
+        // understates 1 - e^-d by 4.7% at the int64 limit of 0.5; within 5% the error is below
+        // 0.01%, and the haircut covers it.
+        if (c.deltaMaxX64 > uint64(ONE_X64 / 20)) revert Vane__DeltaMaxTooLarge();
         if (c.deltaDustX64 >= c.deltaMaxX64) revert Vane__DeltaDustNotBelowMax();
 
         if (c.maxTickDelta <= 0 || c.maxTickDelta > MAX_ALLOWED_TICK_DELTA) {

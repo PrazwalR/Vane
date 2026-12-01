@@ -40,7 +40,9 @@ jobs:
         run: forge fmt --check
 
       - name: Build
-        run: forge build --sizes
+        # The EIP-170 limit applies to what is deployed, so sizes are checked for src/ only: the
+        # test harness adds setters to the hook and need not fit. The Test step builds the rest.
+        run: forge build --sizes src
 
       - name: Test
         run: forge test -vv

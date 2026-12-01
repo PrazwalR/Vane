@@ -139,12 +139,15 @@ contract DepthAndConfigTest is Test {
     function test_Config_RevertsOnFlowUnitOutOfRange() public {
         VaneConfig memory c = _validConfig();
 
-        c.flowUnit = 1;
+        // Every nonzero uint64 is a valid unit since the range was widened; zero is the only
+        // invalid one.
+        c.flowUnit = 0;
         vm.expectRevert(VaneConfigLib.Vane__FlowUnitOutOfRange.selector);
         harness.validate(c);
 
-        c.flowUnit = 1e19;
-        vm.expectRevert(VaneConfigLib.Vane__FlowUnitOutOfRange.selector);
+        c.flowUnit = 1;
+        harness.validate(c);
+        c.flowUnit = type(uint64).max;
         harness.validate(c);
     }
 
@@ -212,7 +215,7 @@ contract DepthAndConfigTest is Test {
         VaneConfig memory c = _validConfig();
         c.thetaX64 = uint64(bound(uint256(rawTheta), 1, ONE_X64 - 1));
         c.varLambdaX32 = uint64(bound(uint256(rawVarLambda), 1, ONE_X32 - 1));
-        c.horizonK = uint16(bound(uint256(rawK), 2, type(uint16).max));
+        c.horizonK = uint16(bound(uint256(rawK), 2, 32_767));
         c.controllerGainX32 = uint64(bound(uint256(rawGain), 1, ONE_X32 / 10));
         c.controllerLeakX32 = uint64(bound(uint256(rawLeak), 1, ONE_X32 - 1));
 

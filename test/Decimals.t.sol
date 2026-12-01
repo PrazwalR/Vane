@@ -47,8 +47,8 @@ contract DecimalsTest is Test, Deployers {
         (MockERC20 t0, MockERC20 t1) = address(weth) < address(usdc) ? (weth, usdc) : (usdc, weth);
 
         uint160 flags = uint160(
-            Hooks.BEFORE_INITIALIZE_FLAG | Hooks.AFTER_INITIALIZE_FLAG | Hooks.BEFORE_SWAP_FLAG | Hooks.AFTER_SWAP_FLAG
-                | Hooks.AFTER_SWAP_RETURNS_DELTA_FLAG
+            Hooks.BEFORE_INITIALIZE_FLAG | Hooks.AFTER_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG
+                | Hooks.BEFORE_SWAP_FLAG | Hooks.AFTER_SWAP_FLAG | Hooks.AFTER_SWAP_RETURNS_DELTA_FLAG
         );
         address hookAddr = address(flags ^ (0xDEC1 << 144));
         deployCodeTo(
@@ -92,9 +92,9 @@ contract DecimalsTest is Test, Deployers {
         assertEq(shipped / 1e8, 10_000, "8-dec: ten thousand tokens");
         assertEq(shipped / 1e18, 0, "18-dec: sub-token, fine");
 
-        // Even the smallest permitted flow unit still discards a thousand USDC.
-        uint64 minimum = 1e9;
-        assertEq(minimum / 1e6, 1_000, "6-dec at MIN_FLOW_UNIT: a thousand tokens");
+        // The smallest permitted flow unit is now one wei, so a six-decimal token can be measured
+        // to a ten-thousandth of a token, as `recommendedFlowUnit` sizes it.
+        assertEq(FlowVariance.recommendedFlowUnit(6), 100, "6-dec: 0.0001 tokens");
     }
 
     /// End to end on a real 6-decimal pool: substantial flow, zero measurement.
@@ -112,82 +112,83 @@ contract DecimalsTest is Test, Deployers {
         assertEq(hook.kappaOf(id), 0, "so the gain can never turn on");
     }
 
-    /// The fix: the condition is now recorded and announced instead of being invisible.
+    /// Long enough for a checkpoint to run, where the condition is diagnosed.
+    function _blocks(uint256 n) internal {
+        for (uint256 i = 0; i < n; i++) {
+            vm.roll(block.number + 1);
+            _swap(i % 2 == 0, -int256(250_000 * 1e6));
+        }
+    }
+
+    bytes32 internal constant UNMEASURABLE = keccak256("FlowUnmeasurable(bytes32,uint64)");
+
+    function _countUnmeasurable(Vm.Log[] memory logs) internal pure returns (uint256 count) {
+        for (uint256 i = 0; i < logs.length; i++) {
+            if (logs[i].topics.length > 0 && logs[i].topics[0] == UNMEASURABLE) count++;
+        }
+    }
+
+    /// The fix: the condition is recorded and announced instead of being invisible. It is
+    /// diagnosed at a checkpoint, from a horizon in which swaps moved currency1 and no flow
+    /// was measured at all.
     function test_UnmeasurableFlowIsRecordedAndAnnounced() public {
         assertFalse(hook.poolState(id).flowUnmeasurable, "clean before any swap");
 
         vm.recordLogs();
-        vm.roll(block.number + 1);
-        _swap(true, -int256(250_000 * 1e6));
+        _blocks(12);
 
-        bytes32 wanted = keccak256("FlowUnmeasurable(bytes32,uint256,uint64)");
-        Vm.Log[] memory logs = vm.getRecordedLogs();
-        bool found;
-        for (uint256 i = 0; i < logs.length; i++) {
-            if (logs[i].topics.length > 0 && logs[i].topics[0] == wanted) found = true;
-        }
-
-        assertTrue(found, "an operator must be told the flow unit is too large");
+        assertEq(_countUnmeasurable(vm.getRecordedLogs()), 1, "an operator must be told the flow unit is too large");
         assertTrue(hook.poolState(id).flowUnmeasurable, "and it must be queryable state");
     }
 
-    /// It is emitted once on the transition, not on every swap.
+    /// It is emitted once on the transition, not at every checkpoint.
     function test_AnnouncedOnceNotPerSwap() public {
-        vm.roll(block.number + 1);
-        _swap(true, -int256(250_000 * 1e6));
+        _blocks(12);
         assertTrue(hook.poolState(id).flowUnmeasurable, "precondition");
 
         vm.recordLogs();
-        for (uint256 i = 0; i < 5; i++) {
-            vm.roll(block.number + 1);
-            _swap(i % 2 == 0, -int256(250_000 * 1e6));
-        }
-
-        bytes32 wanted = keccak256("FlowUnmeasurable(bytes32,uint256,uint64)");
-        Vm.Log[] memory logs = vm.getRecordedLogs();
-        uint256 count;
-        for (uint256 i = 0; i < logs.length; i++) {
-            if (logs[i].topics.length > 0 && logs[i].topics[0] == wanted) count++;
-        }
-        assertEq(count, 0, "the record is sticky, so it must not re-emit");
+        _blocks(20);
+        assertEq(_countUnmeasurable(vm.getRecordedLogs()), 0, "the record holds, so it must not re-emit");
     }
 
-    /// Correcting the cause restores measurement, and clears the record.
+    /// Correcting the cause restores measurement and clears the record, and a dust swap on the
+    /// corrected pool does not raise it again.
     function test_CorrectFlowUnitRestoresMeasurement() public {
-        vm.roll(block.number + 1);
-        _swap(true, -int256(250_000 * 1e6));
+        _blocks(12);
         assertTrue(hook.poolState(id).flowUnmeasurable, "precondition");
 
         // Sized for six decimals rather than eighteen.
         uint64 sized = FlowVariance.recommendedFlowUnit(6);
         hook.allowPool(usdcKey, sized);
-
         assertFalse(hook.poolState(id).flowUnmeasurable, "re-allowlisting clears the record");
 
-        for (uint256 i = 0; i < 30; i++) {
-            vm.roll(block.number + 1);
-            _swap(i % 2 == 0, -int256(250_000 * 1e6));
-        }
-
+        _blocks(30);
         console2.log("recommended flowUnit for 6 decimals:", sized);
         console2.log("flowVarUnitsSq after correction    :", hook.poolState(id).flowVarUnitsSq);
-
         assertGt(hook.poolState(id).flowVarUnitsSq, 0, "flow is measurable once the unit fits the currency");
         assertFalse(hook.poolState(id).flowUnmeasurable, "and stays cleared");
+
+        // A swap smaller than one flow unit, on a pool whose flow measures fine.
+        vm.roll(block.number + 1);
+        _swap(true, -int256(uint256(sized / 2)));
+        _blocks(12);
+        assertFalse(hook.poolState(id).flowUnmeasurable, "a dust swap is not a diagnosis");
     }
 
     /// The helper must stay inside the validated range for every plausible token.
     function testFuzz_RecommendedFlowUnitIsAlwaysValid(uint8 decimals) public pure {
         uint64 unit = FlowVariance.recommendedFlowUnit(decimals);
-        assertGe(unit, 1e9, "never below MIN_FLOW_UNIT");
-        assertLe(unit, 1e18, "never above MAX_FLOW_UNIT");
+        assertGe(unit, 1, "never below MIN_FLOW_UNIT");
+        assertLe(unit, type(uint64).max, "never above MAX_FLOW_UNIT");
     }
 
     function test_RecommendedFlowUnitByDecimals() public pure {
         // A ten-thousandth of a token, clamped into [1e9, 1e18].
-        assertEq(FlowVariance.recommendedFlowUnit(6), 1e9, "6-dec clamps to the floor");
+        assertEq(FlowVariance.recommendedFlowUnit(6), 100, "6-dec: 0.0001 tokens, no longer clamped");
         assertEq(FlowVariance.recommendedFlowUnit(18), 1e14, "18-dec: 0.0001 tokens");
-        assertEq(FlowVariance.recommendedFlowUnit(8), 1e9, "8-dec clamps to the floor");
-        assertEq(FlowVariance.recommendedFlowUnit(24), 1e18, "very high decimals clamp to the ceiling");
+        assertEq(FlowVariance.recommendedFlowUnit(8), 1e4, "8-dec: 0.0001 tokens, no longer clamped");
+        assertEq(
+            FlowVariance.recommendedFlowUnit(24), type(uint64).max, "very high decimals clamp to the uint64 ceiling"
+        );
     }
 }

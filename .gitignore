@@ -21,3 +21,7 @@ sim/results/
 lcov.info
 lcov*.info
 audits/
+
+# The design archive the site was built from; kept locally.
+design-archive/
+.DS_Store

@@ -25,7 +25,8 @@ carry_forward() {
 TEST_OUT=$(forge test 2>/dev/null | tail -3)
 TESTS=$(printf '%s' "$TEST_OUT" | grep -oE '[0-9]+ tests passed' | tail -1 | grep -oE '^[0-9]+' || true)
 SUITES=$(printf '%s' "$TEST_OUT" | grep -oE 'Ran [0-9]+ test suites' | tail -1 | grep -oE '[0-9]+' || true)
-RUNTIME=$(forge build --sizes 2>/dev/null | awk -F'|' '/VaneHook  /{gsub(/[ ,]/,"",$3); print $3; exit}')
+# Sizes for src/ only, as in CI: the test harness, which adds setters to the hook, need not fit.
+RUNTIME=$(forge build --sizes src 2>/dev/null | awk -F'|' '/ VaneHook /{gsub(/[ ,]/,"",$3); print $3; exit}')
 INVARIANTS=$(grep -h 'function invariant_' test/invariant/*.sol | wc -l | tr -d ' ')
 # Carried forward when cargo is absent, for the same reason as slither below: the
 # build-and-test job installs Foundry only, and a tool that is missing must never be

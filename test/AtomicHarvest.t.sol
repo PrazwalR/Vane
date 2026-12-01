@@ -50,8 +50,8 @@ contract AtomicHarvestTest is Test, Deployers {
         deployMintAndApprove2Currencies();
 
         uint160 flags = uint160(
-            Hooks.BEFORE_INITIALIZE_FLAG | Hooks.AFTER_INITIALIZE_FLAG | Hooks.BEFORE_SWAP_FLAG | Hooks.AFTER_SWAP_FLAG
-                | Hooks.AFTER_SWAP_RETURNS_DELTA_FLAG
+            Hooks.BEFORE_INITIALIZE_FLAG | Hooks.AFTER_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG
+                | Hooks.BEFORE_SWAP_FLAG | Hooks.AFTER_SWAP_FLAG | Hooks.AFTER_SWAP_RETURNS_DELTA_FLAG
         );
         address hookAddr = address(flags ^ (0xA70C << 144));
         deployCodeTo(
@@ -475,9 +475,13 @@ contract AtomicHarvestTest is Test, Deployers {
     // ------------------------------------------------------------------- helpers
 
     /// The hook's update of the opening-tick average, in eighths of a tick: a 1/64 step
-    /// toward the folded tick, rounded to nearest.
+    /// toward the folded tick, its pull clamped at maxTickDelta, rounded to nearest.
     function _fold(int256 avgEighths, int24 tick) internal pure returns (int256) {
-        return avgEighths + (((int256(tick) * 8) - avgEighths + 32) >> 6);
+        int256 deviation = (int256(tick) * 8) - avgEighths;
+        int256 clamp = int256(Fixtures.config().maxTickDelta) * 8 * 4;
+        if (deviation > clamp) deviation = clamp;
+        else if (deviation < -clamp) deviation = -clamp;
+        return avgEighths + ((deviation + 32) >> 6);
     }
 
     struct Snap {

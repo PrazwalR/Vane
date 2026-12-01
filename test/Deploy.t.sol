@@ -20,8 +20,8 @@ contract DeployTest is Test, Deployers {
     address internal constant CREATE2_DEPLOYER = 0x4e59b44847b379578588920cA78FbF26c0B4956C;
 
     uint160 internal constant EXPECTED_FLAGS = uint160(
-        Hooks.BEFORE_INITIALIZE_FLAG | Hooks.AFTER_INITIALIZE_FLAG | Hooks.BEFORE_SWAP_FLAG | Hooks.AFTER_SWAP_FLAG
-            | Hooks.AFTER_SWAP_RETURNS_DELTA_FLAG
+        Hooks.BEFORE_INITIALIZE_FLAG | Hooks.AFTER_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG
+            | Hooks.BEFORE_SWAP_FLAG | Hooks.AFTER_SWAP_FLAG | Hooks.AFTER_SWAP_RETURNS_DELTA_FLAG
     );
 
     function setUp() public {
@@ -58,11 +58,13 @@ contract DeployTest is Test, Deployers {
         assertEq(actual, EXPECTED_FLAGS, "flags must match exactly, not merely overlap");
     }
 
+    /// beforeAddLiquidity is the one liquidity permission, and it only records how much was added
+    /// in the transaction so swaps can discount it; it returns no delta and cannot block an LP.
     function test_Deploy_LiquidityPermissionsAreStructurallyAbsent() public {
         VaneHook hook = _mineAndDeploy();
         uint160 addr = uint160(address(hook));
 
-        assertEq(addr & Hooks.BEFORE_ADD_LIQUIDITY_FLAG, 0, "no beforeAddLiquidity");
+        assertTrue(addr & Hooks.BEFORE_ADD_LIQUIDITY_FLAG != 0, "beforeAddLiquidity records same-transaction liquidity");
         assertEq(addr & Hooks.AFTER_ADD_LIQUIDITY_FLAG, 0, "no afterAddLiquidity");
         assertEq(addr & Hooks.BEFORE_REMOVE_LIQUIDITY_FLAG, 0, "no beforeRemoveLiquidity");
         assertEq(addr & Hooks.AFTER_REMOVE_LIQUIDITY_FLAG, 0, "no afterRemoveLiquidity");

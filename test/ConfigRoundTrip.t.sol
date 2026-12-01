@@ -3,6 +3,7 @@ pragma solidity 0.8.26;
 
 import {Test} from "forge-std/Test.sol";
 import {Deployers} from "v4-core-test/utils/Deployers.sol";
+import {FlowVariance} from "../src/libraries/FlowVariance.sol";
 import {Hooks} from "v4-core/libraries/Hooks.sol";
 
 import {VaneHook} from "../src/VaneHook.sol";
@@ -21,8 +22,8 @@ contract ConfigRoundTripTest is Test, Deployers {
         deployFreshManagerAndRouters();
 
         uint160 flags = uint160(
-            Hooks.BEFORE_INITIALIZE_FLAG | Hooks.AFTER_INITIALIZE_FLAG | Hooks.BEFORE_SWAP_FLAG | Hooks.AFTER_SWAP_FLAG
-                | Hooks.AFTER_SWAP_RETURNS_DELTA_FLAG
+            Hooks.BEFORE_INITIALIZE_FLAG | Hooks.AFTER_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG
+                | Hooks.BEFORE_SWAP_FLAG | Hooks.AFTER_SWAP_FLAG | Hooks.AFTER_SWAP_RETURNS_DELTA_FLAG
         );
         address hookAddr = address(flags ^ (0xC0FF << 144));
         deployCodeTo("VaneHook.sol:VaneHook", abi.encode(manager, VaneParameters.config(), address(this)), hookAddr);
@@ -68,7 +69,10 @@ contract ConfigRoundTripTest is Test, Deployers {
             flowVarUnitsSq: type(uint64).max,
             deltaX64: type(int64).max,
             saturated: true,
-            flowUnmeasurable: true
+            flowUnmeasurable: true,
+            took0: true,
+            took1: true,
+            subUnitSwap: true
         });
         PoolState memory sBack = PoolStateLib.unpackState(PoolStateLib.packState(s));
         assertEq(sBack.lastTick, s.lastTick, "lastTick");
@@ -78,6 +82,9 @@ contract ConfigRoundTripTest is Test, Deployers {
         assertEq(sBack.deltaX64, s.deltaX64, "deltaX64");
         assertEq(sBack.saturated, s.saturated, "saturated");
         assertEq(sBack.flowUnmeasurable, s.flowUnmeasurable, "flowUnmeasurable");
+        assertEq(sBack.took0, s.took0, "took0");
+        assertEq(sBack.took1, s.took1, "took1");
+        assertEq(sBack.subUnitSwap, s.subUnitSwap, "subUnitSwap");
 
         // The checkpoint is stored as an age below the last block, so the extreme case is the
         // oldest age that still fits: 65,535 blocks, across the uint32 wrap.
@@ -87,7 +94,9 @@ contract ConfigRoundTripTest is Test, Deployers {
             checkpointBlock: uint32((uint256(lastBlock) + (1 << 32) - 65_535) % (1 << 32)),
             varKX32: type(uint64).max,
             kappaX64: type(uint64).max,
-            flowAccum: type(int64).min,
+            flowAccum: -FlowVariance.ACCUM_BOUND,
+            envHiQ: 4095,
+            envLoQ: 4095,
             openTickAvgEighths: type(int24).min
         });
         PoolStateAux memory aBack = PoolStateLib.unpackAux(PoolStateLib.packAux(a, lastBlock), lastBlock);
@@ -96,6 +105,8 @@ contract ConfigRoundTripTest is Test, Deployers {
         assertEq(aBack.varKX32, a.varKX32, "varKX32");
         assertEq(aBack.kappaX64, a.kappaX64, "kappaX64");
         assertEq(aBack.flowAccum, a.flowAccum, "flowAccum");
+        assertEq(aBack.envHiQ, a.envHiQ, "envHiQ");
+        assertEq(aBack.envLoQ, a.envLoQ, "envLoQ");
         assertEq(aBack.openTickAvgEighths, a.openTickAvgEighths, "openTickAvgEighths");
     }
 }

@@ -1,0 +1,1 @@
+VANE: a brass weather vane over a compass rose graduated in ticks, with a barograph drum behind it. A pool cannot see the wind. VANE makes it turn. A Uniswap v4 hook on the Sepolia testnet, not audited.

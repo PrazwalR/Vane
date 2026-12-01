@@ -4,9 +4,9 @@ pragma solidity 0.8.26;
 import {Q64x64} from "./Q64x64.sol";
 
 library FlowVariance {
-    uint64 internal constant MIN_FLOW_UNIT = 1e9;
+    uint64 internal constant MIN_FLOW_UNIT = 1;
 
-    uint64 internal constant MAX_FLOW_UNIT = 1e18;
+    uint64 internal constant MAX_FLOW_UNIT = type(uint64).max;
 
     error FlowVariance__ZeroFlowUnit();
 
@@ -18,10 +18,14 @@ library FlowVariance {
     /// The clamp keeps the swap path alive, but a clamped accumulator is no longer a
     /// measurement of anything. The second return value says so, and the caller is
     /// expected to stop trusting the estimate rather than act on a saturated one.
+    /// Where a block's flow accumulator saturates: 2^39 - 1 units each way, 128 times the 2^32
+    /// the walk prices and the variance can measure, so nothing that is measured is lost.
+    int64 internal constant ACCUM_BOUND = int64((int256(1) << 39) - 1);
+
     function accumulateChecked(int64 accum, int256 flowUnits) internal pure returns (int64 value, bool saturated) {
         int256 next = int256(accum) + flowUnits;
-        if (next > type(int64).max) return (type(int64).max, true);
-        if (next < type(int64).min) return (type(int64).min, true);
+        if (next > ACCUM_BOUND) return (ACCUM_BOUND, true);
+        if (next < -ACCUM_BOUND) return (-ACCUM_BOUND, true);
         return (int64(next), false);
     }
 
@@ -71,8 +75,12 @@ library FlowVariance {
         return Q64x64.sqrt(uint256(flowVar) / 2);
     }
 
+    /// sqrt(flowVar / 2) in X64, at full precision: sqrt(flowVar * 2^127) = sqrt(flowVar / 2) * 2^64.
+    /// `noiseScale` rounds to whole flow units, which overstated the gain by up to twice on a pool
+    /// with little flow per block. The argument is below 2^191.
     function noiseScaleX64(uint64 flowVar) internal pure returns (uint256) {
-        return noiseScale(flowVar) * Q64x64.ONE_X64_U;
+        if (flowVar == 0) return 0;
+        return Q64x64.sqrt(uint256(flowVar) << 127);
     }
 
     function noiseScaleIsMonotone(uint64 lowerVar, uint64 higherVar) internal pure returns (bool) {

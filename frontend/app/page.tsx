@@ -1,580 +1,437 @@
-import Image from "next/image";
-import deployments from "../generated/deployments.json";
+import type { Metadata } from "next";
+import WindHero from "../components/hero/WindHero";
+import LiveStrip from "../components/overview/LiveStrip";
+import Scrub from "../components/overview/Scrub";
+import ActRail from "../components/overview/ActRail";
+import WalkLedger from "../components/overview/WalkLedger";
+import RegimeLab, { type Regime } from "../components/overview/RegimeLab";
+import Pipeline from "../components/overview/Pipeline";
+import Register from "../components/overview/Register";
+import FinalScene from "../components/overview/FinalScene";
+import VaneScene from "../components/vane/VaneScene";
+import { FeeVsBelief, HarvestBars, ReferenceChart, UnderReaction } from "../components/overview/charts";
+import { Btn, Chip, Eq, Eyebrow, Pill } from "../components/ui";
+import { FINDINGS } from "../lib/findings";
+import { GAS, STEPS } from "../lib/excerpts";
+import { select, summarize, outOfBand, type SimRow } from "../lib/simData";
 import status from "../generated/status.json";
-import LiveState from "./LiveState";
+import sim from "../generated/sim.json";
 
-const REPO = "https://github.com/PrazwalR/Vane";
-const SEPOLIA = deployments["11155111"];
-const EXPLORER = `https://sepolia.etherscan.io/address/${SEPOLIA.vaneHook}`;
+export const metadata: Metadata = { title: { absolute: "VANE — a pool cannot see the wind" } };
 
-// The settlement rework moved the block rollover into beforeSwap, so a hook carrying the
-// fix must have the BEFORE_SWAP permission bit (1 << 7) in its address. Reading it from the
-// deployment record means the page cannot claim a fix the deployed bytecode lacks.
-const BEFORE_SWAP_FLAG = 1 << 7;
-const HAS_SETTLEMENT_FIX = (SEPOLIA.hookFlags & BEFORE_SWAP_FLAG) !== 0;
-
-type Finding = {
-  what: string;
-  severity: "Critical" | "High" | "Medium" | null;
-  state: "Fixed" | "Open";
+const ROWS = sim.rows as SimRow[];
+const pct = (x: number) => (x === 0 ? "unchanged" : "−" + x.toFixed(2) + "%");
+const NOTES: Record<number, string> = {
+  0: "A random walk. The gain never switched on, in any seed. Nothing to correct, so nothing is done.",
+  0.8: "A weak trend. The gain switches on at readings where the hook’s own horizon estimate crosses 4. The effect is small, and never negative.",
+  0.9: "A clear trend. The gain is live in every seed; arbitrage profit falls and the reserve grows.",
+  0.95: "A steady wind. Up to −11.2% in one seed. Seed 5 ran the price out of the liquidity band and is reported separately: it found the empty-ticks bug.",
 };
+const REGIMES: Regime[] = [0, 0.8, 0.9, 0.95].map((m) => {
+  const rs = select(ROWS, 200, 5, m);
+  const s = summarize(rs)!;
+  return {
+    m,
+    seeds: rs.map((r) => ({ seed: r[3], vr: r[6], live: r[7] === 1, outOfBand: outOfBand(r) })),
+    vr: s.vr.toFixed(2),
+    live: `${s.live} of ${s.n}`,
+    lvr: pct(s.lvr),
+    reserve: s.reserve === 0 ? "0" : "+" + s.reserve.toFixed(2) + " ETH",
+    note: NOTES[m],
+  };
+});
+const strongest = REGIMES[3];
 
-const FINDINGS: Finding[] = [
-  {
-    what:
-      "Entire reserve stealable in one transaction. The offset was sized from the requested amount, which a price limit decouples from what actually executes.",
-    severity: "Critical",
-    state: "Fixed",
-  },
-  {
-    what:
-      "Large honest swaps bricked the swap path. Scaling the belief by reserve over target cannot bound the payout, because the reserve level cancels algebraically.",
-    severity: "Critical",
-    state: "Fixed",
-  },
-  {
-    what:
-      "The belief could never form. One extra division by the fixed-point scale truncated every update to zero, so the mechanism was inert at any parameter setting.",
-    severity: "Critical",
-    state: "Fixed",
-  },
-  {
-    what: "Gain inflatable 2.16 times by liquidity added and removed inside one block.",
-    severity: "High",
-    state: "Fixed",
-  },
-  {
-    what: "Reserves had no withdrawal path and were permanently stranded, including on discovering a bug.",
-    severity: "High",
-    state: "Fixed",
-  },
-  {
-    what:
-      "The second-estimator guard failed open under alternating flow, which is exactly the wash trader it exists to catch.",
-    severity: "Medium",
-    state: "Fixed",
-  },
-  {
-    what:
-      "Estimator saturation failed open. A clamped noise scale inflates the efficient impact coefficient, so the gain turned positive for no reason the market supplied \u2014 every activation in the first parameter sweep was this artefact rather than signal.",
-    severity: "High",
-    state: "Fixed",
-  },
-  {
-    what:
-      "The gas regression gate could never fail. The check was followed by an unconditional regenerate-and-pass, on the single metric tracked as the project's largest open finding.",
-    severity: "Medium",
-    state: "Fixed",
-  },
-  {
-    what:
-      "No deploy script could set a per-pool flow unit, so every pool silently inherited a global default \u2014 the parameter that, set too small, saturates the estimator and holds the gain at zero.",
-    severity: "Medium",
-    state: "Fixed",
-  },
-  {
-    what:
-      "One transaction could build a belief for free and trade back against it. A block's first swap was priced before the belief it created, and liquidity supplied in the same transaction returned the fee: 141 ether out of the reserve, from a gain formed by real flow with no manual state.",
-    severity: "Critical",
-    state: "Fixed",
-  },
-  {
-    what:
-      "Currency0 offsets were converted at a price the trader's own transaction set. Push the pool up with your own liquidity, collect at the inflated rate, put the price back: up to 35 ether out of the reserve per transaction.",
-    severity: "Critical",
-    state: "Fixed",
-  },
-  {
-    what:
-      "A belief outlived a withdrawn gain. At a gain of zero it no longer shrank as it was traded against, so it could be sold into for as long as the reserve lasted.",
-    severity: "High",
-    state: "Fixed",
-  },
-  {
-    what:
-      "Measurement windows straddled blocks. Flow that flipped direction every block cancelled inside a window while the price still moved, which inflated the gain on demand — and the test suite's own “organic” gain turned out to depend on it.",
-    severity: "Medium",
-    state: "Fixed",
-  },
-  {
-    what:
-      "Swaps smaller than one flow unit were paid on their notional while moving the belief by nothing, so the same payout could be taken again and again.",
-    severity: "Medium",
-    state: "Fixed",
-  },
-  {
-    what: "On a dynamic-fee pool the payout bound read the fee field's flag as an 838% fee.",
-    severity: "Medium",
-    state: "Fixed",
-  },
-  {
-    what:
-      "The open-loop gain is identically zero under flow-induced volatility, by a factor of exactly two. A correction requires a variance ratio above four.",
-    severity: null,
-    state: "Open",
-  },
-  {
-    what:
-      "The effect is small. In trending replays, arbitrage profit against the pool falls by 0.13% to 0.51% and the reserve grows; one seed, uncalibrated parameters.",
-    severity: null,
-    state: "Open",
-  },
-  {
-    what:
-      "Whoever controlled the last transaction of one block and the first of the next could choose the opening price that currency0 offsets were converted at: 0.138 ether out of the reserve. Conversions are now also bounded by a slow average of opening prices that excludes the current block's.",
-    severity: "Medium",
-    state: "Fixed",
-  },
-  {
-    what:
-      "A price held off the market for tens of blocks dragged that average, and in a shallow pool cheaply: an attacker re-pushing the price at the end of every block against an arbitrageur restoring it took 18.3 ether, harvesting through the swap's own execution rate. Fixed by pricing only the flow the estimator can measure, a fee-free execution rate and a 1/64 average.",
-    severity: "High",
-    state: "Fixed",
-  },
-  {
-    what:
-      "A pool whose price ran past its liquidity opened the next block near the minimum tick. A currency0 collection converted there overflowed a guard that returned zero, so a buy through the empty ticks built belief for free and the sell back was paid 235 ether, three times. Collections are now computed at full width and capped at the swap's own leg, crediting only the belief that was paid for.",
-    severity: "High",
-    state: "Fixed",
-  },
-  {
-    what:
-      "Gas was measured in one long test transaction, where every slot the setup touched counts as warm. The first swap of a block really cost 45,194 against a 45,000 budget, not the 24,246 reported, and the worst case 79,738.",
-    severity: "Medium",
-    state: "Fixed",
-  },
-  {
-    what:
-      "Route B, the autocovariance cross-check, never identified a noise scale in any simulated regime, so it only ever applied a fixed quarter to the gain, at 8,000 gas a block. Removed; the quarter is now a stated parameter.",
-    severity: null,
-    state: "Fixed",
-  },
-  {
-    what: `A checkpoint forced onto a paid swap costs ${status.worstCaseGasOverhead.toLocaleString()} against a ${status.gasBudget.toLocaleString()} budget. Every other path fits; this one is reachable only by opening every block for an extra horizon with a swap on the paying side.`,
-    severity: null,
-    state: "Open",
-  },
-  {
-    what:
-      "The decay rate and horizon were placeholders. Calibrated across 306 replays: a 5-block horizon (3 and 10 are both worse) and a decay of 1/200 a block, which raised the mean LVR reduction in trending runs from 0.54% to 3.44%.",
-    severity: null,
-    state: "Fixed",
-  },
-  {
-    what:
-      "The calibration is against one simulated market. The other parameters are documented placeholders, and a real pool's flow, depth and fee tier would want its own sweep.",
-    severity: null,
-    state: "Open",
-  },
+const MAP: [string, string][] = [
+  ["The wind, invisible", "Informed order flow, which no one observes directly"],
+  ["The vane’s angle", "The belief δ, a signed offset capped at ±1%"],
+  ["How freely the vane swings", "The gain κ"],
+  ["The vane easing back to rest", "The decay θ, 1/200 per block"],
+  ["The fixed mast and its base", "The curve, which keeps settlement"],
+  ["Gusts that cancel out", "Random-walk flow: nothing to correct, so the vane must not turn"],
+  ["A steady wind", "A trending price, variance ratio above 4: the only thing that turns it"],
+  ["The counterweight", "The hook’s reserve, which collects and pays the offsets"],
+  ["Taking a reading", "The horizon checkpoint every 5 blocks, where the gain is re-estimated"],
 ];
 
-// From `sim/calibrate.sh` at the shipped parameters (decay 1/200 a block, a 5-block
-// horizon): 400 blocks, six seeds per row, 1e6 ether of liquidity at the 0.30% tier, against
-// an identical plain pool. One 0.95 seed ran the price out of the pool's liquidity band, where
-// the arbitrage metric stops meaning anything, and is left out of that row.
-const SIM_RESULTS = [
-  { momentum: "0.00", vr: "1.28", live: "0 of 6", lvr: "unchanged", reserve: "0" },
-  { momentum: "0.80", vr: "3.22", live: "5 of 6", lvr: "−0.22% (to −0.77%)", reserve: "+0.04 ETH" },
-  { momentum: "0.90", vr: "3.86", live: "6 of 6", lvr: "−1.59% (−0.18% to −3.86%)", reserve: "+0.75 ETH" },
-  { momentum: "0.95", vr: "4.25", live: "5 of 5", lvr: "−5.66% (−0.71% to −10.2%)", reserve: "+5.28 ETH" },
-];
-
-function pillClass(f: Finding) {
-  if (f.state === "Open") return "pill";
-  if (f.severity === "Critical") return "pill crit";
-  if (f.severity === "High") return "pill high";
-  return "pill";
+function ActHead({ n, label, children, lede, id }: { n: string; label: string; children: React.ReactNode; lede: React.ReactNode; id: string }) {
+  return (
+    <div className="act-head">
+      <Eyebrow act={n}>{label}</Eyebrow>
+      <h2 className="h2" id={id}>
+        {children}
+      </h2>
+      <p className="lede">{lede}</p>
+    </div>
+  );
 }
 
-export default function Home() {
+function Fig({ n, unit, what, after }: { n: string; unit: string; what: string; after: string }) {
   return (
-    <main className="wrap">
-      <header className="masthead">
-        <Image
-          className="brand-mark"
-          src="/brand/vane-lockup.png"
-          alt="VANE"
-          width={552}
-          height={585}
-          style={{ width: 96, marginBottom: 34 }}
-          priority
-        />
-        <h1>A Uniswap v4 hook that gives a pool a posterior.</h1>
-        <p className="epigraph">
-          A weather vane cannot see the wind. It reveals the wind by turning.
-        </p>
-        <p className="lede">
-          A pool cannot see information. VANE makes it reveal information by turning —
-          inferring the informed signal from the deflection of its own order flow, and
-          correcting its quote accordingly. No oracle, no auction, no operator, and no
-          off-chain co-processor.
-        </p>
-      </header>
+    <div className="cell" style={{ gap: 10 }}>
+      <div className="v">
+        {n}
+        <span className="u">{unit}</span>
+      </div>
+      <div style={{ fontSize: 14, lineHeight: 1.5 }}>{what}</div>
+      <div className="small">{after}</div>
+      <div className="row-wrap" style={{ gap: 6 }}>
+        <Chip kind="measured" detail="fuzz campaign" />
+        <Pill label="Fixed" />
+      </div>
+    </div>
+  );
+}
 
-      <section>
-        <p className="eyebrow">The problem</p>
-        <h2>The pool under-reacts, and gets worse as it deepens</h2>
-        <p>
-          Every automated market maker does two jobs with one mechanism.{" "}
-          <strong>Settlement</strong> — who gets what, at what ratio — which the curve does
-          well. And <strong>price discovery</strong> — updating beliefs when a trade carries
-          information — which the curve does by accident, and always by too little.
-        </p>
-        <p>
-          When a trader buys because they know something, a human market maker moves their
-          quote <em>past</em> where the trade landed, because the trade was evidence. An AMM
-          moves exactly the trade distance along its curve and stops. The difference is money
-          left on the table, and an arbitrageur collects it a block later.
-        </p>
-        <p>
-          Price impact for a concentrated-liquidity position is <code>λ_amm = 2/D</code> where{" "}
-          <code>D = L·√P</code>. The informationally efficient impact from Kyle (1985) is{" "}
-          <code>λ* = σ/(2U)</code>. Setting them equal gives an optimal depth:
-        </p>
-        <div className="eq">
-          D* = 4U / σ
-          <span className="note">
-            Fixed by the market — the ratio of noise volume to volatility — not by how much
-            capital was deposited. The two coincide only by accident, and for deep pairs the
-            pool sits far above D*.
-          </span>
-        </div>
-        <p>
-          Loss-versus-rebalancing scales with the liquidity sitting in the pool. So the
-          incentive to attract capital runs directly against price-discovery quality. That
-          follows from multiplying two published results that have coexisted for years.
-        </p>
-      </section>
-
-      <section>
-        <p className="eyebrow">The mechanism</p>
-        <h2>Settlement stays on the curve. Discovery moves to a belief.</h2>
-        <div className="eq">
-          P_effective = P_curve · e^δ
-          <br />
-          dδ = κ·dq − θ·δ·dt
-          <br />
-          κ = λ* − λ_amm = σ/(2U) − 2/D
-          <span className="note">
-            Note that κ grows with depth. The correction scales with the disease, which is
-            the property you want and almost never get.
-          </span>
-        </div>
-
-        <h3>Oracle-free</h3>
-        <p>
-          Every other mitigation needs an exogenous price — a feed, an auction, a validator
-          set. VANE derives the correction from order flow, because that is what Kyle&rsquo;s
-          model is: extracting the informed signal from aggregate flow when the true value is
-          unobservable.
-        </p>
-
-        <h3>Signed, not a fee</h3>
-        <p>
-          When the belief is positive a buyer pays slightly more{" "}
-          <strong>and a seller receives slightly more</strong>. Both sides trade at a shifted
-          price. A fee is unsigned and takes from everyone; this is a quote that moves in a
-          direction. The side the hook pays is bounded by the pool&rsquo;s own fee, so the
-          favourable leg can at best break even against the market.
-        </p>
-
-        <h3>Every trade pays for the belief it moves</h3>
-        <p>
-          The belief moves with flow, so a swap is priced at the <em>average</em> belief
-          across its own walk, not at the belief it happened to find. What the hook collects
-          and pays is then the change in a potential, and it telescopes: any sequence of
-          trades that returns the belief to where it started nets to zero, however it is
-          split. The only way to be paid is to walk back a belief someone else paid to build.
-        </p>
-        <div className="eq">
-          take = G(x₁) − G(x₀),&nbsp;&nbsp; G(x) = ∫₀ˣ clamp(t) dt
-          <span className="note">
-            That holds against a trader who also supplies the pool&rsquo;s liquidity in the
-            same transaction and so gets the fee back, which is the case that defeated every
-            argument resting on the fee.
-          </span>
-        </div>
-
-        <h3>One price a transaction cannot move</h3>
-        <p>
-          Flow is measured in the quote token, so an offset paid in the other token has to be
-          converted. It is converted at the price the block <em>opened</em> at, which the
-          hook reads before the block&rsquo;s first swap executes, and never at a rate the
-          trader&rsquo;s own transaction produced. Because whoever controls a block boundary
-          could still pick that opening price, the conversion is also bounded by a slow
-          average of earlier blocks&rsquo; openings, which the current block cannot touch.
-        </p>
-      </section>
-
-      <section>
-        <p className="eyebrow">Live state</p>
-        <h2>Read from the deployed contract</h2>
-        <p>
-          The hook is deployed on Ethereum Sepolia. The figures below are read from it by
-          your browser every fifteen seconds, not baked into the page when it was built.
-        </p>
-        {!HAS_SETTLEMENT_FIX && (
-          <div className="callout">
-            <span className="label">Older deployment</span>
-            <p>
-              This Sepolia hook predates the settlement rework described above, so it still
-              carries both one-transaction drains in the incident register. It holds test
-              tokens only. A redeploy of the fixed contract is pending.
-            </p>
-          </div>
-        )}
-        <LiveState
-          hook={SEPOLIA.vaneHook}
-          poolId={SEPOLIA.poolId}
-          token0={SEPOLIA.token0}
-          token1={SEPOLIA.token1}
-          flowUnit={SEPOLIA.flowUnit}
-        />
-        <div className="grid">
-          <div className="cell">
-            <span className="k">Network</span>
-            <span className="v">Sepolia</span>
-          </div>
-          <div className="cell">
-            <span className="k">Hook flags</span>
-            <span className="v">0x{SEPOLIA.hookFlags.toString(16).toUpperCase()}</span>
-          </div>
-          <div className="cell">
-            <span className="k">Fee tier</span>
-            <span className="v">{(SEPOLIA.fee / 10000).toFixed(2)}%</span>
-          </div>
-          <div className="cell">
-            <span className="k">Tick spacing</span>
-            <span className="v">{SEPOLIA.tickSpacing}</span>
-          </div>
-        </div>
-        <p className="addr">
-          Built from commit <a href={`${REPO}/commit/${SEPOLIA.commit}`}>{SEPOLIA.commit}</a>.
-          Fixes made after that commit are in the source but not in this deployment.
-        </p>
-        <p className="addr">
-          Hook <a href={EXPLORER}>{SEPOLIA.vaneHook}</a>
-        </p>
-      </section>
-
-      <section>
-        <p className="eyebrow">Estimation</p>
-        <h2>Two estimators and a control loop</h2>
-
-        <h3>Ticks are already log prices</h3>
-        <p>
-          A tick is defined by <code>P = 1.0001^tick</code>, so a difference of ticks{" "}
-          <em>is</em> a log return scaled by a constant. Every variance estimate is integer
-          arithmetic on <code>int24</code> values — no logarithm, no exponential, no
-          precision loss. The constant enters exactly once, at the end.
-        </p>
-
-        <h3>Route A — Kyle&rsquo;s variance identity</h3>
-        <p>
-          In equilibrium, informed and noise flow contribute <em>exactly equally</em> to
-          order-flow variance, so the noise scale is the root of half the observed variance,
-          taken from flow the pool already sees.
-        </p>
-
-        <h3>Volatility from the horizon, never per block</h3>
-        <p>
-          A pool that under-reacts shows a small short-horizon volatility; arbitrage reveals
-          the fundamental only over several blocks. Deriving it per block understates the
-          volatility, shrinks the gain toward zero, and fails{" "}
-          <em>silently in the direction of doing nothing</em> — the most likely way for this
-          design to look like it works while doing nothing.
-        </p>
-
-        <h3>Route B, removed</h3>
-        <p>
-          An autocovariance cross-check meant to catch Route A misjudging the informed share.
-          In every simulated regime it never identified a noise scale, so all it ever did was
-          cut the gain to a quarter, at 8,000 gas on the first swap of every block. That
-          quarter is now a stated parameter, and the cross-check is gone.
-        </p>
-
-        <h3>Route C — variance-ratio control</h3>
-        <p>
-          Under efficient pricing, variance scales linearly with horizon. The pool measures
-          whether its own price is a martingale and tunes its own gain until it is. This is
-          model-free: it needs only the definition of an efficient price.
-        </p>
-      </section>
-
-      <section>
-        <p className="eyebrow">Status</p>
-        <h2>Where the work stands</h2>
-        <div className="grid">
-          <div className="cell">
-            <span className="k">Tests</span>
-            <span className="v">{status.tests}</span>
-          </div>
-          <div className="cell">
-            <span className="k">Branch coverage</span>
-            <span className="v">{status.branchCoveragePct}%</span>
-          </div>
-          <div className="cell">
-            <span className="k">Static analysis</span>
-            <span className="v">{status.slitherFindings}</span>
-          </div>
-          <div className="cell">
-            <span className="k">Runtime size</span>
-            <span className="v">{(status.runtimeBytes / 1024).toFixed(1)} KB</span>
-          </div>
-        </div>
-        <p>
-          The signed offset and its v4 accounting, both variance estimators, depth and
-          open-loop gain, the leaky controller, the divergence check, the reserve and its
-          graceful degradation, and a validated deploy path are implemented and tested —
-          including {status.statefulInvariants} stateful invariants over roughly fifty thousand randomised calls,
-          and {status.rustTests} tests covering the replay engine that measures it.
-        </p>
-
-        <h3>What the replay simulator measured</h3>
-        <p>
-          The simulator executes the compiled hook inside an EVM against Kyle-model order
-          flow, next to a plain pool on identical liquidity, for 400 blocks. Arbitrage profit
-          marked at the fundamental is loss-versus-rebalancing, so a smaller number is LPs
-          losing less.
-        </p>
-        <div className="scroll">
-          <table>
-            <thead>
-              <tr>
-                <th>Trend strength</th>
-                <th>Variance ratio</th>
-                <th>Gain live</th>
-                <th>Arbitrage profit vs plain pool</th>
-                <th>Reserve</th>
-              </tr>
-            </thead>
-            <tbody>
-              {SIM_RESULTS.map((r) => (
-                <tr key={r.momentum}>
-                  <td>{r.momentum}</td>
-                  <td>{r.vr}</td>
-                  <td>{r.live}</td>
-                  <td>{r.lvr}</td>
-                  <td>{r.reserve}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-        <p>
-          Where the price is a near-martingale the gain is zero, which is correct: there is
-          nothing to correct. Once the price trends hard enough the gain switches on where the
-          algebra puts it, arbitrage profit falls, and the reserve grows, paid for by the flow
-          that trends the price. The decay rate and horizon were chosen by sweeping them
-          across 306 such replays; the horizon is the lever, and five blocks beat both three
-          and ten.
-        </p>
-
-        <div className="callout">
-          <span className="label">Not production ready</span>
-          <p>
-            This is research code. Under volatility generated by the pool&rsquo;s own flow the
-            open-loop gain is <strong>identically zero</strong>, because the AMM&rsquo;s
-            impact function ties the two estimates it compares together at a ratio of one
-            half, so a correction only arises where the variance ratio exceeds four. The
-            decay rate and horizon are uncalibrated. Worst-case gas is{" "}
-            {status.worstCaseGasOverhead.toLocaleString()} against a{" "}
-            {status.gasBudget.toLocaleString()} budget, on the once-per-horizon checkpoint.
-            Nothing here has been audited by a third party.
+export default function Overview() {
+  return (
+    <main>
+      <ActRail />
+      {/* ---------- the opening ---------- */}
+      <section id="hero" aria-labelledby="hero-title" className="wrap hero" style={{ paddingLeft: "clamp(16px, 3vw, 40px)", paddingRight: "clamp(16px, 3vw, 40px)" }}>
+        <div className="hero-copy">
+          <Eyebrow>A Uniswap v4 hook · Ethereum Sepolia</Eyebrow>
+          <h1 id="hero-title" className="display h1">
+            A pool cannot see the wind.
+            <br />
+            <em>VANE makes it turn.</em>
+          </h1>
+          <p className="lede" style={{ maxWidth: "30em" }}>
+            A Uniswap v4 hook that reads the informed signal in a pool’s own order flow and shifts its quote, on chain, with no oracle.
           </p>
+          <div className="row-wrap">
+            <Btn href="/live" primary>
+              See it live
+            </Btn>
+            <Btn href="/docs">Read the research</Btn>
+            <a className="textlink" href="https://github.com/PrazwalR/Vane" rel="noreferrer" style={{ marginLeft: 8 }}>
+              GitHub ↗
+            </a>
+          </div>
+          <blockquote className="quote" style={{ marginTop: 18 }}>
+            A weather vane cannot see the wind. It reveals the wind by turning.
+          </blockquote>
+        </div>
+        <WindHero />
+      </section>
+      <LiveStrip simCut={strongest.lvr} />
+
+      {/* ---------- Act I ---------- */}
+      <section id="act-1" className="act" aria-labelledby="act1-t">
+        <div className="wrap stack" style={{ gap: 44 }}>
+          <div className="headrow">
+            <ActHead n="I" label="The under-reaction" id="act1-t" lede="When an informed trader buys, the pool moves its price by the trade’s own distance along the curve and stops. That is always too little. An arbitrageur takes the difference out of the liquidity providers. The loss has a name: LVR, loss-versus-rebalancing.">
+              The pool moves too little.
+              <br />
+              <em>Deeper pools are worse.</em>
+            </ActHead>
+            <div style={{ flex: "0 1 380px" }}>
+              <Eq rows={[["λ_amm = 2 / D", "pool impact"], ["λ* = σ / 2U", "Kyle 1985"], ["D* = 4U / σ", "set by the market"]]} caption="D = L·√P, the pool’s depth. Above D*, the pool under-reacts." />
+            </div>
+          </div>
+          <Scrub className="drum">
+            <div className="paper">
+              <UnderReaction id="a" frac={0.42} title="SHALLOW POOL · MOVES 42% OF THE WAY" />
+            </div>
+          </Scrub>
+          <div className="split">
+            <Scrub className="drum">
+              <div className="paper">
+                <UnderReaction id="b" frac={0.12} height={300} labels={false} title="SAME TRADES, FOUR TIMES THE DEPTH · MOVES 12%" />
+              </div>
+            </Scrub>
+            <div className="stack g16">
+              <p className="serif" style={{ margin: 0, fontSize: 26, fontWeight: 300, lineHeight: 1.3 }}>
+                Depth shrinks the pool’s impact. It does not shrink the efficient one.
+              </p>
+              <p className="body">
+                λ<sub>amm</sub> = 2/D falls as capital arrives; λ* = σ/2U does not care how much was deposited. Optimal depth D* = 4U/σ is fixed by volatility and noise volume. Deep pools sit far above it, so the gap, and the loss, grow with the
+                liquidity in the pool.
+              </p>
+              <div className="row-wrap">
+                <Chip kind="illustrative" detail="stylised blocks" />
+              </div>
+            </div>
+          </div>
         </div>
       </section>
 
-      <section>
-        <p className="eyebrow">Audit</p>
-        <h2>Incident register</h2>
-        <p>
-          Every finding below was reproduced with a failing test first, then fixed, then kept
-          as a regression. The open rows are listed with the same weight as the closed ones.
-        </p>
-        <div className="scroll">
-          <table>
-            <thead>
-              <tr>
-                <th>Finding</th>
-                <th>Severity</th>
-                <th>State</th>
-              </tr>
-            </thead>
-            <tbody>
-              {FINDINGS.map((f) => (
-                <tr key={f.what}>
-                  <td>{f.what}</td>
-                  <td>
-                    {f.severity ? <span className={pillClass(f)}>{f.severity}</span> : "—"}
-                  </td>
-                  <td>
-                    <span className={f.state === "Fixed" ? "pill ok" : "pill"}>{f.state}</span>
-                  </td>
-                </tr>
+      {/* ---------- Act II ---------- */}
+      <section id="act-2" className="act" aria-labelledby="act2-t">
+        <div className="wrap stack" style={{ gap: 48 }}>
+          <ActHead n="II" label="The belief" id="act2-t" lede="VANE keeps a small, signed offset, the belief, inferred from the pool’s own order flow, and shifts the quote in that direction. No oracle, no auction, no operator, no off-chain co-processor. Computed on chain, in integer arithmetic, inside the swap.">
+            Settlement stays on the curve.
+            <br />
+            <em>Discovery moves to a belief.</em>
+          </ActHead>
+          <div className="split">
+            <div className="stack g8">
+              <Chip kind="illustrative" detail="δ = +40 ticks" />
+              <VaneScene id="act2" ticks={40} label="The vane turned to plus 40 ticks. The needle on the rose reads the same angle: the quote sits 40 basis points above the curve." />
+            </div>
+            <div className="stack g20">
+              <Eq rows={[["P_effective = P_curve · e^δ", "the quote"], ["dδ = κ·dq − θ·δ·dt", "how it moves"], ["κ = λ* − λ_amm", "the gain"]]} caption="Three lines, one mechanism." />
+              <h3 className="h2" style={{ fontSize: "clamp(30px, 3.2vw, 42px)" }}>
+                Signed, <em>not a fee.</em>
+              </h3>
+              <div className="panel" style={{ padding: "18px 18px 8px" }}>
+                <FeeVsBelief />
+              </div>
+            </div>
+          </div>
+          <div className="cells" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))" }}>
+            <div className="cell">
+              <div className="label">Buyer of 10 VANE-B</div>
+              <div className="v">
+                10.0401<span className="u">A · curve 10.0000</span>
+              </div>
+              <div>
+                <Chip kind="worked" detail="δ = +40 bp, fee excluded" />
+              </div>
+            </div>
+            <div className="cell">
+              <div className="label">Seller of 10 VANE-B</div>
+              <div className="v">
+                10.0401<span className="u">A · curve 10.0000</span>
+              </div>
+              <div>
+                <Chip kind="worked" detail="e^0.004 = 1.004008" />
+              </div>
+            </div>
+            <div className="cell" style={{ background: "var(--sunk)" }}>
+              <div className="label">A 0.30% fee, for contrast</div>
+              <div className="v" style={{ fontSize: 20, color: "var(--ink2)" }}>
+                pays 10.030 · gets 9.970
+              </div>
+              <div className="n">A fee takes from both sides. The belief moves the price both sides trade at.</div>
+            </div>
+          </div>
+          <div className="split top" style={{ gridTemplateColumns: "minmax(0, 0.8fr) minmax(0, 1.6fr)" }}>
+            <div className="stack g12">
+              <span className="label">The instrument, read</span>
+              <p className="serif" style={{ margin: 0, fontSize: 28, fontWeight: 300, lineHeight: 1.25 }}>
+                Every part of the drawing is a part of the hook. Nothing is decoration.
+              </p>
+            </div>
+            <dl className="rows" style={{ margin: 0 }}>
+              {MAP.map(([a, b]) => (
+                <div className="r" key={a} style={{ gridTemplateColumns: "minmax(0,0.9fr) minmax(0,1.3fr)" }}>
+                  <dt className="serif" style={{ fontSize: 18, fontStyle: "italic", fontWeight: 300 }}>
+                    {a}
+                  </dt>
+                  <dd style={{ margin: 0, fontSize: 15, color: "var(--ink2)", lineHeight: 1.5 }}>{b}</dd>
+                </div>
               ))}
-            </tbody>
-          </table>
+            </dl>
+          </div>
         </div>
-        <p>
-          The third row is the instructive one. Two audit passes measured the symptom — the
-          belief never moved, and the tests had to set the gain by hand — and both concluded
-          the parameters needed re-deriving. It was not the parameters. No parameter choice
-          could have fixed it, because the extra division discards the result&rsquo;s entire
-          scale regardless of magnitude.
-        </p>
-        <p>
-          The two newest criticals share a lesson. Both were closed by the same argument
-          rather than by another bound: make what the hook collects and pays the change in a
-          potential, and denominate it in a price nobody inside the transaction can move.
-          Each is kept as a regression with its assertion inverted, and the conversion fix is
-          checked by reverting it and watching the fuzz campaign find the drain again.
-        </p>
       </section>
 
-      <section>
-        <p className="eyebrow">Prior art</p>
-        <h2>What this does not claim</h2>
-        <p>
-          <a href="https://arxiv.org/abs/2310.09413">ZeroSwap</a> and{" "}
-          <a href="https://arxiv.org/abs/2406.13794">Adaptive Curves</a> share the oracle-free
-          goal and the motivation, and Adaptive Curves has a v4 hook. So VANE claims neither
-          &ldquo;first oracle-free adaptive AMM&rdquo; nor &ldquo;first adaptive v4
-          hook&rdquo;. Both are built on Glosten-Milgrom; Kyle appears in each only as a
-          bibliography entry, and neither derives an optimal depth or matches price impact.
-          Adaptive Curves reshapes the bonding curve and depends on an off-chain
-          machine-learning co-processor.
-        </p>
-        <p>What it does claim is narrower:</p>
-        <ul>
-          <li>
-            Matching Kyle&rsquo;s impact coefficient by closing the gap between pool depth and{" "}
-            <code>D* = 4U/σ</code>
-          </li>
-          <li>
-            Settling through a signed offset that moves buyers and sellers in opposite
-            directions, rather than reshaping the curve
-          </li>
-          <li>
-            Computed entirely on chain, with no oracle <strong>and no co-processor</strong>
-          </li>
-        </ul>
+      {/* ---------- Act III ---------- */}
+      <section id="act-3" className="act" aria-labelledby="act3-t">
+        <div className="wrap stack" style={{ gap: 44 }}>
+          <ActHead n="III" label="Paying for the walk" id="act3-t" lede="A swap is priced at the average belief across its own walk, not at the belief it happened to find. What the hook collects or pays is the change in a potential, take = G(x₁) − G(x₀). Any sequence of trades that returns the belief to where it started nets to zero. The only way to be paid is to walk back a belief someone else paid to build.">
+            Every trade pays
+            <br />
+            <em>for the belief it moves.</em>
+          </ActHead>
+          <WalkLedger />
+          <div className="panel stack g12" style={{ padding: 22 }}>
+            <div className="row-wrap" style={{ justifyContent: "space-between" }}>
+              <span className="label">The attack this closed</span>
+              <Chip kind="measured" detail="test/AtomicHarvest.t.sol" />
+            </div>
+            <div className="split">
+              <p className="body" style={{ color: "var(--ink)" }}>
+                One transaction built a belief for free and harvested it, from 400 blocks of real flow and no manual state. A block’s first swap was priced before the belief it created, and same-transaction liquidity returned the fee. Priced along
+                its own walk, the same transaction now loses the attacker money. Kept as a regression with its assertion inverted.
+              </p>
+              <HarvestBars />
+            </div>
+          </div>
+        </div>
       </section>
 
-      <footer>
-        <Image
-          className="brand-mark"
-          src="/brand/vane-mark.png"
-          alt=""
-          width={569}
-          height={511}
-          style={{ width: 28, marginBottom: 18, opacity: 0.5 }}
-        />
-        <p style={{ margin: 0 }}>
-          <a href={REPO}>Source on GitHub</a> · MIT licensed · Research code, not audited for
-          production use.
-        </p>
-      </footer>
+      {/* ---------- Act IV ---------- */}
+      <section id="act-4" className="act" aria-labelledby="act4-t">
+        <div className="wrap stack" style={{ gap: 44 }}>
+          <div className="headrow">
+            <ActHead n="IV" label="The reference nobody can move" id="act4-t" lede="Offsets in the non-quote token are converted at the price the block opened at, read before the block’s first swap, and bounded by a slow, lagged average of earlier openings. Never at a rate the trader’s own transaction produced.">
+              One price a transaction
+              <br />
+              <em>cannot move.</em>
+            </ActHead>
+            <div style={{ flex: "0 1 380px" }}>
+              <Eq rows={[["avg ← avg + (open[n−1] − avg) / 64", "per block"], ["collect at min(open, avg)", "hook takes"], ["pay at max(open, avg)", "hook pays"]]} caption="src/VaneHook.sol · _foldOpening, _referenceTick" />
+            </div>
+          </div>
+          <div className="stack g8">
+            <Chip kind="illustrative" detail="the 18.3-ether attack, redrawn" />
+            <Scrub className="drum">
+              <div className="paper">
+                <ReferenceChart />
+              </div>
+            </Scrub>
+          </div>
+          <div className="cells" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))" }}>
+            <Fig n="35" unit="ether / tx" what="Collections converted at the swap’s own execution rate: push the price with your own liquidity, collect while it is high." after="Now converted at the block’s opening price." />
+            <Fig n="0.138" unit="ether" what="Whoever controlled one block boundary could choose the opening price." after="Now also bounded by the average, which excludes the current block (0.00014 ether when it did not)." />
+            <Fig n="18.3" unit="ether" what="A price held 22% high for 61 blocks against an arbitrageur dragged the average 12% in a shallow pool." after="Now only measured flow is priced, the fallback is fee-free, the weight is 1/64." />
+            <Fig n="235" unit="ether × 3" what="A price that ran past its liquidity opened near the minimum tick; a guard returned zero and built belief for free." after="Now computed at full width and capped at 2% of the swap’s currency0 leg." />
+          </div>
+        </div>
+      </section>
+
+      {/* ---------- Act V ---------- */}
+      <section id="act-5" className="act" aria-labelledby="act5-t">
+        <div className="wrap stack" style={{ gap: 44 }}>
+          <ActHead n="V" label="Knowing when to stay still" id="act5-t" lede="Under volatility the pool’s own flow creates, the gain is exactly zero, by algebra. VANE acts only when the price genuinely trends, at a variance ratio above 4. Stillness is the mechanism being right.">
+            Where the price is a random walk, <em>VANE does nothing. That is correct.</em>
+          </ActHead>
+          <div className="split" style={{ alignItems: "stretch" }}>
+            {[
+              { t: "Gusts that cancel", vr: "1", ticks: 0, wind: "gusts" as const, a: "The vane does not move.", b: "Flow that reverses carries no information. The gain stays zero; the quote stays on the curve." },
+              { t: "A steady wind", vr: "4+", ticks: 66, wind: "steady" as const, a: "Only this turns the vane.", b: "Variance grows faster than the horizon: the price trends. The gain switches on at the next reading." },
+            ].map((s) => (
+              <figure key={s.t} className="panel" style={{ margin: 0, display: "flex", flexDirection: "column" }}>
+                <div className="row-wrap" style={{ justifyContent: "space-between", padding: "14px 20px", borderBottom: "1px solid var(--rule)" }}>
+                  <span className="serif" style={{ fontSize: 24, fontWeight: 300, fontStyle: "italic" }}>
+                    {s.t}
+                  </span>
+                  <span className="mono" style={{ fontSize: 12, color: "var(--ink2)" }}>
+                    VR ≈ <span style={{ fontSize: 20, fontWeight: 500, color: "var(--ink)" }}>{s.vr}</span>
+                  </span>
+                </div>
+                <div style={{ padding: "8px clamp(8px, 2vw, 30px) 0" }}>
+                  <VaneScene id={"sky-" + s.wind} ticks={s.ticks} wind={s.wind} legend={false} label={s.t === "A steady wind" ? "A steady wind: parallel streamlines, the vane turned toward plus." : "Gusts that cancel: short streamlines pointing both ways, the vane at rest at zero."} />
+                </div>
+                <figcaption className="stack g8" style={{ padding: "12px 20px 18px" }}>
+                  <span style={{ fontSize: 15 }}>{s.a}</span>
+                  <span className="small">{s.b}</span>
+                </figcaption>
+              </figure>
+            ))}
+          </div>
+          <div className="row-wrap">
+            <Chip kind="illustrative" detail="the two skies" />
+            <span className="small">Below, every number is from the replay simulator.</span>
+          </div>
+          <RegimeLab
+            regimes={REGIMES}
+            footnote="VR(5) here is the whole-run average of the pool’s price. The hook decides at each 5-block reading from its own running estimate, so a run can switch on with an average a little below 4."
+          />
+        </div>
+      </section>
+
+      {/* ---------- Act VI ---------- */}
+      <section id="act-6" className="act" aria-labelledby="act6-t">
+        <div className="wrap stack" style={{ gap: 44 }}>
+          <ActHead n="VI" label="How a swap settles" id="act6-t" lede="Built from the real code. Select a step to see what it does, where it runs, and the lines that do it. Pure libraries hold the arithmetic; the hook only orchestrates.">
+            Four steps, inside one swap.
+          </ActHead>
+          <Pipeline steps={STEPS} />
+          <div className="row-wrap">
+            <Chip kind="measured" detail="excerpts · src/ · unedited" />
+          </div>
+        </div>
+      </section>
+
+      {/* ---------- Act VII ---------- */}
+      <section id="act-7" className="act" aria-labelledby="act7-t">
+        <div className="wrap stack" style={{ gap: 44 }}>
+          <div className="headrow">
+            <ActHead n="VII" label="The register" id="act7-t" lede="Every row was reproduced with a failing test first, fixed, and kept as a regression test. Most fixes were checked again by reverting them and watching the test catch the bug. Open rows sit at the top, as present as the fixed ones.">
+              Everything that broke,
+              <br />
+              <em>and what fixed it.</em>
+            </ActHead>
+            <Chip kind="measured" detail={`test suite · ${status.generatedAt}`} />
+          </div>
+          <Register findings={FINDINGS} />
+          <div className="cells c4">
+            {[
+              [String(status.tests), `Solidity tests in ${status.testSuites} suites, all passing`, "measured · ci"],
+              [String(status.rustTests), "Replay-engine tests, in Rust", "measured · ci"],
+              [`${status.statefulInvariants} × 65,536`, "Stateful invariants, calls each", "512 runs × 128 calls"],
+              [String(status.slitherFindings), "slither findings", "static analysis"],
+              [`${status.lineCoveragePct}%`, "Line coverage", "measured · lcov"],
+              [`${status.branchCoveragePct}%`, "Branch coverage", "measured · lcov"],
+              [status.runtimeBytes.toLocaleString("en-US"), "Runtime bytes, under the 24,576 limit", "measured · forge"],
+              [String(sim.calibrationReplays), "Calibration replays", "simulation"],
+            ].map(([n, l, s]) => (
+              <div className="cell" key={l}>
+                <div className="v big">{n}</div>
+                <div style={{ fontSize: 14.5 }}>{l}</div>
+                <div className="label" style={{ letterSpacing: "0.08em" }}>
+                  {s}
+                </div>
+              </div>
+            ))}
+          </div>
+          <div className="split top" style={{ gridTemplateColumns: "minmax(0,1.6fr) minmax(0,1fr)" }}>
+            <div className="stack g8">
+              <div className="row-wrap" style={{ justifyContent: "space-between" }}>
+                <span className="label">Gas the hook adds to a swap</span>
+                <span className="mono" style={{ fontSize: 11, color: "var(--accent)" }}>
+                  │ budget {status.gasBudget.toLocaleString("en-US")}
+                </span>
+              </div>
+              <div className="rows">
+                {GAS.map(([name, g]) => {
+                  const over = g > status.gasBudget;
+                  return (
+                    <div className="r" key={name} style={{ gridTemplateColumns: "minmax(0,1.1fr) minmax(0,1.4fr) 76px", alignItems: "center" }}>
+                      <span style={{ fontSize: 14.5 }}>{name}</span>
+                      <span style={{ position: "relative", height: 14 }} aria-hidden="true">
+                        <span style={{ position: "absolute", left: 0, top: 3, height: 8, width: `${(g / 62000) * 100}%`, background: over ? "repeating-linear-gradient(135deg, var(--warn) 0 3px, transparent 3px 6px)" : "var(--ink2)", border: over ? "1px solid var(--warn)" : 0 }} />
+                        <span style={{ position: "absolute", left: `${(status.gasBudget / 62000) * 100}%`, top: -4, bottom: -4, width: 1, background: "var(--accent)" }} />
+                      </span>
+                      <span className="mono" style={{ textAlign: "right", fontSize: 14, color: over ? "var(--warn)" : "var(--ink)" }}>
+                        {g.toLocaleString("en-US")}
+                        {over ? <span className="sr-only"> (over budget)</span> : null}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+              <p className="note">FROM THE README GAS TABLE · MEASURED ACROSS SEPARATE TRANSACTIONS AT STEADY STATE</p>
+            </div>
+            <div className="sunk stack g12" style={{ padding: 24 }}>
+              <span className="label">Stated plainly</span>
+              <p className="serif" style={{ margin: 0, fontSize: 26, fontWeight: 300, lineHeight: 1.3 }}>
+                Research code on a testnet. Not audited by a third party.
+              </p>
+              <p className="small">Deployed on Ethereum Sepolia with test tokens only. One path is over its gas budget, and it is the one an attacker would have to pay for. Nothing here is production-ready.</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* ---------- the vane at rest ---------- */}
+      <section id="final" aria-labelledby="final-t" style={{ padding: "clamp(64px, 8vw, 110px) 0" }}>
+        <div className="wrap split">
+          <div className="stack g28">
+            <Eyebrow>At rest</Eyebrow>
+            <h2 id="final-t" className="display" style={{ fontSize: "clamp(48px, 6.4vw, 84px)", lineHeight: 1 }}>
+              It turns when
+              <br />
+              <em>the wind is real.</em>
+            </h2>
+            <p className="lede">VANE is a Uniswap v4 hook that infers a signed belief from a pool’s own order flow and moves its quote by it, on chain, and does nothing at all when the flow carries no trend.</p>
+            <div className="row-wrap">
+              <Btn href="/live" primary>
+                See it live
+              </Btn>
+              <Btn href="/simulation">Open the laboratory</Btn>
+              <Btn href="/docs">Read the research</Btn>
+              <a className="textlink" href="https://github.com/PrazwalR/Vane" rel="noreferrer">
+                GitHub ↗
+              </a>
+            </div>
+          </div>
+          <FinalScene />
+        </div>
+      </section>
     </main>
   );
 }

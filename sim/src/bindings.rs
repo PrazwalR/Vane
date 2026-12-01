@@ -46,6 +46,10 @@ sol! {
         uint64 flowVarUnitsSq;
         int64 deltaX64;
         bool saturated;
+        bool flowUnmeasurable;
+        bool took0;
+        bool took1;
+        bool subUnitSwap;
     }
     function poolState(bytes32 id) external view returns (PoolState);
 

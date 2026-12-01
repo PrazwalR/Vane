@@ -1,13 +1,13 @@
 {
-  "generatedAt": "2026-11-21",
-  "tests": 265,
-  "testSuites": 28,
+  "generatedAt": "2026-12-01",
+  "tests": 309,
+  "testSuites": 38,
   "rustTests": 15,
   "statefulInvariants": 7,
-  "runtimeBytes": 21242,
+  "runtimeBytes": 24213,
   "slitherFindings": 0,
-  "lineCoveragePct": 95.5,
-  "branchCoveragePct": 89.63,
-  "worstCaseGasOverhead": 58369,
+  "lineCoveragePct": 98.51,
+  "branchCoveragePct": 85.41,
+  "worstCaseGasOverhead": 61970,
   "gasBudget": 45000
 }

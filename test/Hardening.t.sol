@@ -37,8 +37,8 @@ contract HardeningTest is Test, Deployers {
         deployMintAndApprove2Currencies();
 
         uint160 flags = uint160(
-            Hooks.BEFORE_INITIALIZE_FLAG | Hooks.AFTER_INITIALIZE_FLAG | Hooks.BEFORE_SWAP_FLAG | Hooks.AFTER_SWAP_FLAG
-                | Hooks.AFTER_SWAP_RETURNS_DELTA_FLAG
+            Hooks.BEFORE_INITIALIZE_FLAG | Hooks.AFTER_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG
+                | Hooks.BEFORE_SWAP_FLAG | Hooks.AFTER_SWAP_FLAG | Hooks.AFTER_SWAP_RETURNS_DELTA_FLAG
         );
         address hookAddr = address(flags ^ (0xC0DE << 144));
         deployCodeTo(
@@ -162,7 +162,7 @@ contract HardeningTest is Test, Deployers {
     function test_Revert_PerPoolFlowUnitOutOfRange() public {
         PoolKey memory k = PoolKey(currency0, currency1, 500, 10, IHooks(address(hook)));
         vm.expectRevert(VaneConfigLib.Vane__FlowUnitOutOfRange.selector);
-        hook.allowPool(k, 1);
+        hook.allowPool(k, 0);
     }
 
     function test_Revert_PerPoolFlowUnitFromNonOwner() public {
