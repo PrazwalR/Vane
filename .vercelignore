@@ -1,14 +1,17 @@
-# A CLI deploy from the repository root uploads everything not listed here. The site builds
-# from frontend/ and reads only deployments.json and sim/results/ at the root.
-lib/
-out/
-cache/
-broadcast/
-audits/
-design-archive/
-sim/target/
-sim/state/
+# Files Vercel leaves out of the upload. The site builds from frontend/ and reads only
+# deployments.json and sim/results/ at the repository root.
+#
+# Root-level folders are anchored with a leading slash. Unanchored, `lib/` also matched
+# frontend/lib/, which held the site's own code, and the build failed with "Module not found".
+/lib/
+/out/
+/cache/
+/broadcast/
+/audits/
+/design-archive/
+/sim/target/
+/sim/state/
 **/node_modules/
-frontend/.next/
+/frontend/.next/
 .env
 .env.*
