@@ -65,7 +65,7 @@ send() {
   local est out
   est=$(cast estimate "$@" --from "$ME" --rpc-url "$RPC") || die "estimate failed: $label"
   out=$(cast send "$@" --gas-limit $((est * headroom / 10)) --private-key "$DEPLOYER_PRIVATE_KEY" --rpc-url "$RPC" 2>&1) \
-    || die "send failed: $label"
+    || { echo "$out" | grep -viE "private" | tail -5 >&2; die "send failed: $label"; }
   echo "$out" | grep -q '^status *1' || { echo "$out" | grep -vi private >&2; die "reverted: $label"; }
   printf '  ok  %-40s %s\n' "$label" "$(echo "$out" | awk '/^transactionHash/{print $2}')"
   LAST_BLOCK=$(echo "$out" | awk '/^blockNumber/{print $2}')
@@ -90,9 +90,11 @@ HOOK=$(cast compute-address --salt "$SALT" --init-code-hash "$HASH" "$CREATE2_DE
 [ "$(printf '%04x' $((0x${HOOK: -4} & 0x3FFF)))" = "$FLAGS" ] || die "mined address $HOOK does not carry flags 0x$FLAGS"
 echo "salt      $SALT   (rerun with VANE_SALT=$SALT to resume)"
 echo "address   $HOOK"
-DEPLOY_BLOCK=""
+DEPLOY_BLOCK=${DEPLOY_BLOCK:-}
 if [ "$(cast codesize "$HOOK" --rpc-url "$RPC")" = "0" ]; then
-  send "create the hook" 12 "$CREATE2_DEPLOYER" "0x${SALT#0x}${INIT#0x}"
+  # 1.1x, not more: a 1.2x limit (45.7M) was refused by the node on 1 December while 1.1x
+  # (41.9M) went through with the same data, as it had on 28 November.
+  send "create the hook" 11 "$CREATE2_DEPLOYER" "0x${SALT#0x}${INIT#0x}"
   DEPLOY_BLOCK=$LAST_BLOCK
 else
   echo "  --  already deployed, reusing it (the address commits to this exact code and owner)"
@@ -159,7 +161,7 @@ if [ -z "$DEPLOY_BLOCK" ]; then
 import json
 d = json.load(open('deployments.json')).get('$CHAIN_ID', {})
 print(d.get('deployBlock', '') if d.get('vaneHook', '').lower() == '$HOOK'.lower() else '')")
-  [ -n "$DEPLOY_BLOCK" ] || die "hook was reused but its deploy block is unknown; set it in deployments.json by hand"
+  [ -n "$DEPLOY_BLOCK" ] || die "hook was reused but its deploy block is unknown; rerun with DEPLOY_BLOCK=<block it was created in>"
 fi
 
 if [ "$SKIP_VERIFY" != "1" ]; then

@@ -9,7 +9,7 @@
 export const RPCS = ["https://ethereum-sepolia-rpc.publicnode.com", "https://1rpc.io/sepolia"];
 
 /** First block of the current deployment (broadcast/TestnetDeploy.s.sol/11155111/run-latest.json). */
-export const DEPLOY_BLOCK = 12225534;
+export const DEPLOY_BLOCK = 12251516;
 /** Blocks per eth_getLogs request; publicnode answers 50,000-block ranges. */
 export const LOG_CHUNK = 50000;
 export const REFRESH_MS = 15000;
