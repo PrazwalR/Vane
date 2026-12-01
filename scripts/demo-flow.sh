@@ -1,17 +1,24 @@
 #!/usr/bin/env bash
-# Sends the swap flow a live VANE demo needs, against the Sepolia hook in deployments.json.
+# Sends the swap flow a live VANE demo needs, against the Sepolia hook in deployments.json. The
+# website only reads the chain; this is what makes something happen on it.
 #
-# VANE only acts on order flow. A fresh pool shows belief 0 and gain 0 until its estimators
-# have seen a trending price: on a fork of the deployed pool the gain switched on after about
-# 225 blocks of one swap per block in 20-block legs, which is about 45 minutes of Sepolia.
+# VANE acts only on order flow. Its gain switches on after a trending price with a swap in every
+# block: on a fork of the deployed pool, 40-block trends switched it on at block 146 and left it
+# at about 19.5 million after 420 blocks. The gain keeps that value while nobody trades, so the
+# warm-up can run hours, or a day, before the demo.
 #
-#   ./scripts/demo-flow.sh warm [blocks=260] [size=25]     trending flow before the demo
-#   ./scripts/demo-flow.sh trend buy|sell [blocks=10] [size=50]   one-way flow, on stage
-#   ./scripts/demo-flow.sh buy|sell [size=100]             one trade; prints what the hook did
-#   ./scripts/demo-flow.sh status                          belief, gain, reserve, price
+#   ./scripts/demo-flow.sh warm [blocks=420] [size=25] [leg=40]   before the demo (~85 min)
+#   ./scripts/demo-flow.sh show [delay_s=0] [buys=15] [sells=20]   during it (~8 min)
+#   ./scripts/demo-flow.sh trend buy|sell [blocks=10] [size=50]
+#   ./scripts/demo-flow.sh buy|sell [size=100]                    one trade; prints what the hook did
+#   ./scripts/demo-flow.sh status                                 belief, gain, reserve, price
 #
-# Run the warm-up in the background and leave it going:
-#   nohup ./scripts/demo-flow.sh warm 300 > warm.log 2>&1 &
+# `show`: 15 blocks of 100-token buys (the belief climbs to about +14 bp), one 500-token buy (the
+# hook collects about 0.8 VANE-A), one 500-token sell (it pays about 0.9 VANE-B), then 20 blocks
+# of 100-token sells (the belief turns negative). Start it with a delay so the talk needs no
+# terminal: `./scripts/demo-flow.sh show 200` at the start of the talk begins buying at 3:20.
+#
+# Run the warm-up in the background:  nohup ./scripts/demo-flow.sh warm > warm.log 2>&1 &
 #
 # "buy" buys VANE-A (token0) with VANE-B, which pushes the price, and a positive belief, up.
 # Reads DEPLOYER_PRIVATE_KEY from .env; that wallet holds the test tokens and has approved the
@@ -140,6 +147,28 @@ print(f'sent {len(b)} swaps across blocks {b[0]}..{b[-1]}: {gaps} blocks without
   return 0
 }
 
+# One trade, waited for, with what the hook collected or paid. $1 = buy|sell, $2 = whole tokens.
+trade() {
+  local side=$1 size=$2 b0 b1 a0 a1 before
+  b0=$(uint "$HOOK" 'reserveOf(address)(uint256)' "$T0"); b1=$(uint "$HOOK" 'reserveOf(address)(uint256)' "$T1")
+  before=$(uint "$HOOK" 'beliefOf(bytes32)(int256)' "$POOL_ID")
+  swap "$side" "$size" || return 1
+  a0=$(uint "$HOOK" 'reserveOf(address)(uint256)' "$T0"); a1=$(uint "$HOOK" 'reserveOf(address)(uint256)' "$T1")
+  echo "$side $size tokens in block $LAST_BLOCK, belief before it $(bp "$before")"
+  # Reserve values are ~5e21 wei, beyond bash integers, so the difference is taken in Python.
+  python3 -c "
+d0, d1 = $a0 - $b0, $a1 - $b1
+d, sym = (d0, 'VANE-A') if d0 else (d1, 'VANE-B')
+if d > 0:
+    print(f'  the hook collected {d / 1e18:.6f} {sym}: the trader got less than the plain curve gives')
+elif d < 0:
+    print(f'  the hook paid {-d / 1e18:.6f} {sym} from its reserve: the trader got more than the plain curve gives')
+else:
+    print('  no offset: the belief is zero, or this swap walked no priced flow')"
+  echo "  https://sepolia.etherscan.io/tx/$TX"
+  status
+}
+
 status() {
   local slot0 tick
   slot0=$(cast call "$PM" 'extsload(bytes32)(bytes32)' "$(cast index bytes32 "$POOL_ID" 6)" --rpc-url "$RPC")
@@ -158,10 +187,10 @@ case "$cmd" in
     status
     ;;
   warm)
-    blocks=${2:-260}; size=${3:-25}
-    echo "warm-up: $blocks blocks, $size tokens a block, direction flips every 20 blocks"
+    blocks=${2:-420}; size=${3:-25}; leg=${4:-40}
+    echo "warm-up: $blocks blocks, $size tokens a block, direction flips every $leg blocks"
     status
-    flow "$blocks" "$size" 20 buy
+    flow "$blocks" "$size" "$leg" buy
     status
     ;;
   trend)
@@ -170,24 +199,15 @@ case "$cmd" in
     status
     ;;
   buy | sell)
-    size=${2:-100}
-    b0=$(uint "$HOOK" 'reserveOf(address)(uint256)' "$T0"); b1=$(uint "$HOOK" 'reserveOf(address)(uint256)' "$T1")
-    before=$(uint "$HOOK" 'beliefOf(bytes32)(int256)' "$POOL_ID")
-    swap "$cmd" "$size" || exit 1
-    a0=$(uint "$HOOK" 'reserveOf(address)(uint256)' "$T0"); a1=$(uint "$HOOK" 'reserveOf(address)(uint256)' "$T1")
-    echo "$cmd $size tokens in block $LAST_BLOCK, belief before it $(bp "$before")"
-    # Reserve values are ~5e21 wei, beyond bash integers, so the difference is taken in Python.
-    python3 -c "
-d0, d1 = $a0 - $b0, $a1 - $b1
-d, sym = (d0, 'VANE-A') if d0 else (d1, 'VANE-B')
-if d > 0:
-    print(f'  the hook collected {d / 1e18:.6f} {sym}: the trader got less than the plain curve gives')
-elif d < 0:
-    print(f'  the hook paid {-d / 1e18:.6f} {sym} from its reserve: the trader got more than the plain curve gives')
-else:
-    print('  no offset: the belief is zero, or this swap walked no priced flow')"
-    echo "  https://sepolia.etherscan.io/tx/$TX"
-    status
+    trade "$cmd" "${2:-100}"
+    ;;
+  show)
+    delay=${2:-0}; buys=${3:-15}; sells=${4:-20}
+    if [ "$delay" -gt 0 ]; then echo "show starts in $delay s"; sleep "$delay"; fi
+    echo "1/4  buying 100 tokens a block for $buys blocks"; flow "$buys" 100 "$buys" buy; status
+    echo "2/4  one 500-token buy";  trade buy 500
+    echo "3/4  one 500-token sell"; trade sell 500
+    echo "4/4  selling 100 tokens a block for $sells blocks"; flow "$sells" 100 "$sells" sell; status
     ;;
   *)
     sed -n '2,20p' "$0"; exit 1
