@@ -338,6 +338,14 @@ A second round on 28 November closed what the audit had left open:
 
 What remains, none of which pays an attacker:
 
+- **The estimator assumes the pool trades in nearly every block.** Its one-block price samples
+  are taken per block that trades, while a checkpoint compares the move over five elapsed
+  blocks, so every block without a swap pulls the variance ratio down. Measured on a fork of the
+  Sepolia pool: with a swap in every block the gain switches on after about 210 blocks of
+  trending flow; with one block in ten empty, after about 260; with one in seven, never. That
+  fails safe, the gain simply stays off, but it confines VANE to pools that trade every block.
+  The fix is to normalise each sample by the blocks it spans, which changes the calibration.
+
 - **Gas.** The paid first swap of a block costs 47,369 against the 45,000 target; see below.
 - **A belief front-run is a sandwich.** Raising the belief before someone's swap makes it pay
   more, and walking it back afterwards is paid, under the fee clamp; a trader's slippage limit
