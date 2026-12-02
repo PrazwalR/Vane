@@ -141,7 +141,7 @@ the average only while the price genuinely trends: a currency0 offset is then si
 stale price, overcharged by the offset times the price's drift from its recent average. The
 bias always favours the reserve.
 
-**The 26 November audit.** Eight parallel reviews against the evm-audit checklists found
+**The 26 November audit** ([full report](docs/AUDIT.md)). Eight parallel reviews against the evm-audit checklists found
 five issues that moved money, each with a reproduction that now runs in the suite with its
 assertions inverted:
 
@@ -245,7 +245,7 @@ model-free: it needs only the definition of an efficient price.
 M0 through M5 are implemented and tested: the signed offset and its v4 accounting, both
 variance estimators, depth and open-loop `kappa`, the leaky variance-ratio controller,
 the fixed gain scale that replaced Route B, the reserve and its graceful degradation, and a validated
-deploy path. 309 Solidity tests plus 15 covering the replay engine, including fuzz,
+deploy path. 317 Solidity tests plus 15 covering the replay engine, including fuzz,
 stateful invariants, threat-model regressions and the audit's reproductions; slither
 reports nothing.
 

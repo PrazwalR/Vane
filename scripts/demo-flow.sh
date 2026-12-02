@@ -32,6 +32,13 @@ set -a
 set +a
 [ -n "${DEPLOYER_PRIVATE_KEY:-}" ] || { echo "DEPLOYER_PRIVATE_KEY is not set" >&2; exit 1; }
 
+# A sleeping Mac drops off the network and the run stalls: idle sleep can be as short as a
+# minute, and nohup does not prevent it. Long-running modes re-run themselves under caffeinate,
+# which keeps the machine awake for as long as this process lives (keep the lid open).
+if [[ "${1:-}" == warm || "${1:-}" == show ]] && command -v caffeinate >/dev/null && [ -z "${VANE_AWAKE:-}" ]; then
+  VANE_AWAKE=1 exec caffeinate -i "$0" "$@"
+fi
+
 RPC=${SEPOLIA_RPC:-https://ethereum-sepolia-rpc.publicnode.com}
 read -r HOOK PM T0 T1 ROUTER POOL_ID FEE SPACING < <(python3 -c "
 import json; d = json.load(open('deployments.json'))['11155111']
@@ -49,6 +56,16 @@ LAST_BLOCK=0
 wei() { python3 -c "print(int(float('$1') * 10**18))"; }
 bp() { python3 -c "print(f'{int(\"$1\") * 10000 / 2**64:+.3f} bp')"; }
 uint() { cast call "$@" --rpc-url "$RPC" | awk '{print $1}'; }
+
+# The chain head, retried through RPC outages rather than read as empty.
+head_block() {
+  local h tries=0
+  until h=$(cast block-number --rpc-url "$RPC" 2>/dev/null) && [[ "$h" =~ ^[0-9]+$ ]]; do
+    tries=$((tries + 1)); [ $((tries % 30)) -eq 0 ] && echo "  waiting for the RPC ($tries s)…" >&2
+    sleep 1
+  done
+  echo "$h"
+}
 
 # One swap. $1 = buy|sell, $2 = whole tokens in. Sent as soon as the previous one is mined, so
 # consecutive swaps land in consecutive blocks. That matters: the hook samples price moves per
@@ -94,15 +111,28 @@ flow() {
   # The fee cap must cover the tip, or the node rejects the transaction: cast's default cap is
   # derived from the base fee alone. Four times today's price leaves room for base-fee rises.
   local maxfee=$(( $(cast gas-price --rpc-url "$RPC") * 4 + TIP ))
-  head=$(cast block-number --rpc-url "$RPC")
+  head=$(head_block)
   local prev="" waited=0
   for ((i = 0; i < blocks; i++)); do
-    while now=$(cast block-number --rpc-url "$RPC" 2>/dev/null) && [ "$now" -le "$head" ]; do sleep 0.5; done
+    now=$(head_block)
+    while [ "$now" -le "$head" ]; do sleep 0.5; now=$(head_block); done
     head=$now
     # If the previous swap missed its block it lands in this one, so send nothing now: two swaps
     # in one block read as one double-size move and hurt the estimate more than an empty block.
     if [ -n "$prev" ] && ! [[ "$(cast receipt "$prev" blockNumber --async --rpc-url "$RPC" 2>/dev/null)" =~ ^[0-9]+$ ]]; then
-      waited=$((waited + 1)); i=$((i - 1)); [ "$waited" -gt 30 ] && { echo "  swap $prev has not mined after 30 blocks" >&2; return 1; }
+      waited=$((waited + 1)); i=$((i - 1))
+      # After 10 blocks, look at the account: with nothing pending the swap either mined (and
+      # the receipt read failed) or was dropped, and either way the chain's nonce is the truth.
+      if [ $((waited % 10)) -eq 0 ]; then
+        local lat pen
+        lat=$(cast nonce "$ME" --rpc-url "$RPC" 2>/dev/null || echo x); pen=$(cast nonce "$ME" --block pending --rpc-url "$RPC" 2>/dev/null || echo y)
+        if [ "$lat" = "$pen" ]; then
+          echo "  swap $prev not confirmed after $waited blocks; nothing pending, continuing from nonce $lat" >&2
+          nonce=$lat; prev=""; waited=0
+        elif [ "$waited" -ge 120 ]; then
+          echo "  swap $prev still pending after 120 blocks; stopping" >&2; return 1
+        fi
+      fi
       continue
     fi
     waited=0
@@ -170,14 +200,19 @@ else:
 }
 
 status() {
-  local slot0 tick
-  slot0=$(cast call "$PM" 'extsload(bytes32)(bytes32)' "$(cast index bytes32 "$POOL_ID" 6)" --rpc-url "$RPC")
-  tick=$(python3 -c "t = (int('$slot0', 16) >> 160) & 0xFFFFFF; print(t - (1 << 24) if t >= 1 << 23 else t)")
-  printf 'block %s  belief %s  gain %s  tick %s  reserve A %s B %s\n' \
-    "$(cast block-number --rpc-url "$RPC")" "$(bp "$(uint "$HOOK" 'beliefOf(bytes32)(int256)' "$POOL_ID")")" \
-    "$(uint "$HOOK" 'kappaOf(bytes32)(uint256)' "$POOL_ID")" "$tick" \
-    "$(python3 -c "print(f'{int(\"$(uint "$HOOK" 'reserveOf(address)(uint256)' "$T0")\") / 1e18:,.4f}')")" \
-    "$(python3 -c "print(f'{int(\"$(uint "$HOOK" 'reserveOf(address)(uint256)' "$T1")\") / 1e18:,.4f}')")"
+  local slot0 blk bel gain r0 r1
+  slot0=$(cast call "$PM" 'extsload(bytes32)(bytes32)' "$(cast index bytes32 "$POOL_ID" 6)" --rpc-url "$RPC" 2>/dev/null)
+  blk=$(cast block-number --rpc-url "$RPC" 2>/dev/null)
+  bel=$(uint "$HOOK" 'beliefOf(bytes32)(int256)' "$POOL_ID" 2>/dev/null)
+  gain=$(uint "$HOOK" 'kappaOf(bytes32)(uint256)' "$POOL_ID" 2>/dev/null)
+  r0=$(uint "$HOOK" 'reserveOf(address)(uint256)' "$T0" 2>/dev/null); r1=$(uint "$HOOK" 'reserveOf(address)(uint256)' "$T1" 2>/dev/null)
+  if [ -z "$slot0" ] || [ -z "$blk" ] || [ -z "$bel" ] || [ -z "$gain" ] || [ -z "$r0" ] || [ -z "$r1" ]; then
+    echo "status unavailable: the RPC did not answer"; return 0
+  fi
+  python3 -c "
+t = (int('$slot0', 16) >> 160) & 0xFFFFFF
+t = t - (1 << 24) if t >= 1 << 23 else t
+print(f'block $blk  belief {$bel * 10000 / 2**64:+.3f} bp  gain $gain  tick {t}  reserve A {$r0 / 1e18:,.4f} B {$r1 / 1e18:,.4f}')"
 }
 
 cmd=${1:-status}

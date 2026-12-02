@@ -1,7 +1,7 @@
 {
-  "generatedAt": "2026-12-01",
-  "tests": 309,
-  "testSuites": 38,
+  "generatedAt": "2026-12-02",
+  "tests": 317,
+  "testSuites": 41,
   "rustTests": 15,
   "statefulInvariants": 7,
   "runtimeBytes": 24213,
