@@ -9,6 +9,19 @@ the informed signal from the deflection of its own order flow, and correcting it
 accordingly. No oracle, no auction, and no off-chain co-processor. One owner key allowlists
 pools and funds the reserve the hook pays from; see [Trust](#trust).
 
+**Live on Sepolia**
+
+| | |
+|---|---|
+| Site | [vane.prazwal.xyz](https://vane.prazwal.xyz): the idea, a [live dashboard](https://vane.prazwal.xyz/live) read from the chain in your browser, the [simulation results](https://vane.prazwal.xyz/simulation) and the [full write-up](https://vane.prazwal.xyz/docs) |
+| Hook | [`0x151175138414903693C76B5546D2Ffe1cdB638c4`](https://sepolia.etherscan.io/address/0x151175138414903693C76B5546D2Ffe1cdB638c4#code), source verified |
+| Pool | VANE-A / VANE-B, 0.3% fee, id `0x78daa8f7ede2ff8835999a283c70e9c6606e23f50555996b42d4dbb54d9ed726` |
+| Audit | [docs/AUDIT.md](docs/AUDIT.md): eight parallel reviews, every finding that could move money fixed and kept as a test |
+| Reproduce | `forge test` (317 tests) · `./scripts/deploy-sepolia.sh` deploys and configures a fresh hook · `./scripts/demo-flow.sh` sends the trending flow the live demo uses |
+
+A testnet has no traders, so the live pool moves only when `scripts/demo-flow.sh` trades it.
+VANE does nothing without trending flow: that is the design, explained below.
+
 ## The problem
 
 Every constant-function AMM does two jobs with one mechanism. **Settlement** — who gets
