@@ -4,11 +4,10 @@
 /broadcast/
 .env
 
-# Working notes stay local. README.md is the only markdown that ships.
+# Working notes stay local. README.md and REVIEWER-GUIDE.md are the only markdown that ships.
 *.md
 !README.md
-!docs/AUDIT.md
-!frontend/**/*.md
+!REVIEWER-GUIDE.md
 
 # Web app
 node_modules/
@@ -26,5 +25,8 @@ audits/
 # The design archive the site was built from; kept locally.
 design-archive/
 .DS_Store
-warm.log
-warm-attempt1.log
+*.log
+
+# Local tooling and outputs.
+.agents/
+Claude outputs/

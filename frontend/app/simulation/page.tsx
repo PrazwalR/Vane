@@ -27,7 +27,7 @@ export default function SimulationPage() {
             <br />3 trend strengths × 6 seeds × 17 (θ, K) combinations
             <br />+ 6 runs at momentum 0.8, shipped parameters only
             <br />
-            <a href="https://github.com/PrazwalR/Vane/tree/main/sim">sim/ · Rust + revm ↗</a> · <a href="https://github.com/PrazwalR/Vane/tree/main/sim/results">results/*.jsonl ↗</a>
+            <a href="https://github.com/PrazwalR/Vane/tree/main/sim">sim/ · Rust + revm ↗</a> · <a href="https://github.com/PrazwalR/Vane/blob/main/frontend/generated/sim.json">results · sim.json ↗</a>
           </p>
         </div>
       </div>

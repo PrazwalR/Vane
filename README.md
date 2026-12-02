@@ -16,7 +16,8 @@ pools and funds the reserve the hook pays from; see [Trust](#trust).
 | Site | [vane.prazwal.xyz](https://vane.prazwal.xyz): the idea, a [live dashboard](https://vane.prazwal.xyz/live) read from the chain in your browser, the [simulation results](https://vane.prazwal.xyz/simulation) and the [full write-up](https://vane.prazwal.xyz/docs) |
 | Hook | [`0x151175138414903693C76B5546D2Ffe1cdB638c4`](https://sepolia.etherscan.io/address/0x151175138414903693C76B5546D2Ffe1cdB638c4#code), source verified |
 | Pool | VANE-A / VANE-B, 0.3% fee, id `0x78daa8f7ede2ff8835999a283c70e9c6606e23f50555996b42d4dbb54d9ed726` |
-| Audit | [docs/AUDIT.md](docs/AUDIT.md): eight parallel reviews, every finding that could move money fixed and kept as a test |
+| Reviewing? | [REVIEWER-GUIDE.md](REVIEWER-GUIDE.md): what to read in which order, where each claim is proved, and how to check it yourself |
+| Audit | [The audit record](REVIEWER-GUIDE.md#audit): eight parallel reviews, every finding that could move money fixed and kept as a test |
 | Reproduce | `forge test` (317 tests) · `./scripts/deploy-sepolia.sh` deploys and configures a fresh hook · `./scripts/demo-flow.sh` sends the trending flow the live demo uses |
 
 A testnet has no traders, so the live pool moves only when `scripts/demo-flow.sh` trades it.
@@ -154,7 +155,7 @@ the average only while the price genuinely trends: a currency0 offset is then si
 stale price, overcharged by the offset times the price's drift from its recent average. The
 bias always favours the reserve.
 
-**The 26 November audit** ([full report](docs/AUDIT.md)). Eight parallel reviews against the evm-audit checklists found
+**The 26 November audit** ([full record](REVIEWER-GUIDE.md#audit)). Eight parallel reviews against the evm-audit checklists found
 five issues that moved money, each with a reproduction that now runs in the suite with its
 assertions inverted:
 
@@ -397,7 +398,10 @@ src/
     OffsetDelta.sol         belief -> BeforeSwapDelta
     PoolStateLib.sol        packed state, documented bit budgets
 script/                     address mining, deploy, pool init
+scripts/                    the Sepolia deploy, the demo flow generator, the status figures
 test/                       unit, fuzz, integration, threat model, gas
+sim/                        the replay simulator: the compiled hook in revm
+frontend/                   the site at vane.prazwal.xyz, reading the hook from the chain
 ```
 
 `VaneHook.sol` contains no arithmetic. Every formula lives in a pure library that is
@@ -411,8 +415,8 @@ forge build
 forge test
 ```
 
-Deployment mines an address carrying exactly five permission flags, because v4 reads a
-hook's permissions from the low 14 bits of its own address:
+Deployment mines an address carrying exactly six permission flags (`0x38C4`), because v4
+reads a hook's permissions from the low 14 bits of its own address:
 
 ```
 cp .env.example .env      # fill in POOL_MANAGER, DEPLOYER_PRIVATE_KEY
@@ -431,9 +435,11 @@ Two things learned redeploying to Sepolia in November 2026:
 - **Mine the salt off chain.** Mining inside a forked script costs an RPC round trip per
   candidate address, long enough for a public node to stop serving the forked block. Print
   the init code hash with `script/PrintCtorArgs.s.sol`, mine with
-  `cast create2 --ends-with 30c4 --init-code-hash <hash>`, and pass the salt as `VANE_SALT`
+  `cast create2 --ends-with 38c4 --init-code-hash <hash>`, and pass the salt as `VANE_SALT`
   to `script/TestnetDeploy.s.sol`. That script is resumable: rerun with the same salt and
   `TOKEN0`/`TOKEN1`, and every step that already landed is skipped.
+  `scripts/deploy-sepolia.sh` runs the whole sequence, with these gas rules, and is resumable
+  the same way.
 
 ## Prior art
 

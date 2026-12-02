@@ -55,11 +55,11 @@ export default function Docs() {
           <a className="textlink" href={`${REPO}#readme`}>
             README ↗
           </a>
-          <a className="textlink" href={`${REPO}/blob/main/SIMULATOR-FINDINGS.md`}>
-            Simulator findings ↗
+          <a className="textlink" href={`${REPO}/blob/main/REVIEWER-GUIDE.md`}>
+            Reviewer guide ↗
           </a>
-          <a className="textlink" href={`${REPO}/tree/main/docs/lessons`}>
-            Lessons ↗
+          <a className="textlink" href={`${REPO}/blob/main/REVIEWER-GUIDE.md#audit`}>
+            Audit record ↗
           </a>
         </div>
       </aside>

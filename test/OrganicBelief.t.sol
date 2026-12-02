@@ -70,7 +70,7 @@ contract OrganicBeliefTest is Test, Deployers {
     /// sample: each window held one swap each way, the flow it measured nearly cancelled,
     /// and the estimator read near-zero noise against real volatility. With the windows
     /// aligned to blocks, flow that fully explains its own price move gives a gain of
-    /// exactly zero — the closed-form result in SIMULATOR-FINDINGS — so that warm-up now
+    /// exactly zero — the closed-form result in the README's Status section — so that warm-up now
     /// correctly produces nothing.
     function _warmEstimators() internal {
         for (uint256 i = 0; i < 400; i++) {
